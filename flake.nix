@@ -18,16 +18,10 @@
       ];
 
       perSystem =
-        { system, ... }:
+        { pkgs, ... }:
         let
-          overlay = final: prev: {
-            jdk = prev.jdk25;
-            clojure = prev.clojure.override { jdk = final.jdk; };
-          };
-          pkgs = import inputs.nixpkgs {
-            inherit system;
-            overlays = [ overlay ];
-          };
+          jdk = pkgs.jdk25;
+          clojure = pkgs.clojure.override { inherit jdk; };
         in
         {
           devShells.default = pkgs.mkShell {
