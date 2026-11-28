@@ -1,4 +1,12 @@
-# clantic
+<p align="center"><img src="docs/assets/banner.png" alt="clantic: Validate and convert Clojure data with simple, declarative schemas" width="880"></p>
+
+<p align="center"><strong>Validate and convert Clojure data with simple, declarative schemas</strong></p>
+
+<p align="center"><a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/clojure-clantic" alt="License"></a> <a href="https://github.com/conao3/clojure-clantic/stargazers"><img src="https://img.shields.io/github/stars/conao3/clojure-clantic?style=flat" alt="GitHub stars"></a></p>
+
+<p align="center"><a href="#installation">Installation</a> | <a href="#quick-start">Quick Start</a> | <a href="#license">License</a></p>
+
+<h1>clantic</h1>
 
 A data validation and coercion library for Clojure, inspired by Python's pydantic. Built on top of malli, clantic provides a declarative, intuitive API for validating and transforming data structures.
 
