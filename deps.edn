@@ -1,8 +1,8 @@
 {:paths ["src"]
 
  :deps
- {org.clojure/clojure {:mvn/version "1.12.7"}
-  metosin/malli {:mvn/version "0.20.3"}}
+ {org.clojure/clojure {:mvn/version "1.12.8"}
+  metosin/malli {:mvn/version "0.20.4"}}
 
  :aliases
  {:dev {:extra-paths ["dev" "test"]
