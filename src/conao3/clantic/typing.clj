@@ -3,14 +3,26 @@
   (:require
    [malli.core :as m]))
 
-(defn str [] :string)
-(m/=> str [:=> [:cat] :keyword])
+(defn str
+  ([] :string)
+  ([opts] [:string opts]))
+(m/=> str [:function
+           [:=> [:cat] :keyword]
+           [:=> [:cat :map] [:tuple [:= :string] :map]]])
 
-(defn int [] :int)
-(m/=> int [:=> [:cat] :keyword])
+(defn int
+  ([] :int)
+  ([opts] [:int opts]))
+(m/=> int [:function
+           [:=> [:cat] :keyword]
+           [:=> [:cat :map] [:tuple [:= :int] :map]]])
 
-(defn double [] :double)
-(m/=> double [:=> [:cat] :keyword])
+(defn double
+  ([] :double)
+  ([opts] [:double opts]))
+(m/=> double [:function
+              [:=> [:cat] :keyword]
+              [:=> [:cat :map] [:tuple [:= :double] :map]]])
 
 (defn bool [] :boolean)
 (m/=> bool [:=> [:cat] :keyword])
@@ -63,3 +75,17 @@
 (defn set-of [schema]
   [:set schema])
 (m/=> set-of [:=> [:cat :any] [:vector :any]])
+
+(defn re [pattern]
+  [:re pattern])
+(m/=> re [:=> [:cat [:or :string [:fn #(instance? java.util.regex.Pattern %)]]]
+          [:tuple [:= :re] :any]])
+
+(defn validate
+  ([schema pred]
+   [:validate schema pred])
+  ([schema pred error-message]
+   [:validate schema pred error-message]))
+(m/=> validate [:function
+                [:=> [:cat :any ifn?] [:vector :any]]
+                [:=> [:cat :any ifn? :string] [:vector :any]]])

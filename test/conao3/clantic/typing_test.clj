@@ -104,3 +104,40 @@
     (t/is (= {:ids #{1 2 3}}
              (c/validate {:ids (ct/set-of ct/int)}
                          {:ids #{1 2 3}})))))
+
+(t/deftest constrained-typing-test
+  (t/testing "0-arity stays backwards compatible"
+    (t/is (= :string (ct/str)))
+    (t/is (= :int (ct/int)))
+    (t/is (= :double (ct/double))))
+
+  (t/testing "1-arity returns constrained schema"
+    (t/is (= [:string {:min 1 :max 100}] (ct/str {:min 1 :max 100})))
+    (t/is (= [:int {:min 0 :max 120}] (ct/int {:min 0 :max 120})))
+    (t/is (= [:double {:min 0.0 :max 1.0}] (ct/double {:min 0.0 :max 1.0}))))
+
+  (t/testing "re returns regex schema"
+    (let [pattern #"^[a-z]+$"]
+      (t/is (= [:re pattern] (ct/re pattern)))))
+
+  (t/testing "validate returns validator schema"
+    (t/is (= [:validate ct/int even?] (ct/validate ct/int even?)))
+    (t/is (= [:validate ct/int even? "must be even"]
+             (ct/validate ct/int even? "must be even"))))
+
+  (t/testing "integration"
+    (let [user-range (ct/validate {:min ct/int :max (ct/default ct/int 10)}
+                                  #(<= (:min %) (:max %))
+                                  "min must be <= max")
+          schema {:name (ct/str {:min 1})
+                  :age (ct/int {:min 0 :max 120})
+                  :ratio (ct/double {:min 0.0 :max 1.0})
+                  :slug (ct/re #"^[a-z]+$")
+                  :even (ct/validate ct/int even? "must be even")
+                  :range user-range}]
+      (t/is (= {:name "Alice" :age 30 :ratio 0.5 :slug "abc" :even 2 :range {:min 3 :max 10}}
+               (c/validate schema {:name "Alice" :age "30" :ratio "0.5" :slug "abc"
+                                   :even "2" :range {:min "3"}})))
+      (t/is (= ["min must be <= max"]
+               (try (c/validate user-range {:min 11})
+                    (catch clojure.lang.ExceptionInfo e (:errors (ex-data e)))))))))

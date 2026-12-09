@@ -564,3 +564,175 @@
               [:user [:map {:closed true}
                       [:name :string]]]]
              (c/->malli {:user {:name :string}} {:closed true})))))
+
+(defn- errors-of [schema value]
+  (try
+    (c/validate schema value)
+    nil
+    (catch clojure.lang.ExceptionInfo e
+      (:errors (ex-data e)))))
+
+(t/deftest constrained-types-test
+  (t/testing "constrained :int coerces and enforces bounds"
+    (t/is (= {:age 30} (c/validate {:age [:int {:min 0 :max 120}]} {:age "30"})))
+    (t/is (= {:age 0} (c/validate {:age [:int {:min 0 :max 120}]} {:age 0})))
+    (t/is (= {:age ["should be at least 0"]}
+             (errors-of {:age [:int {:min 0 :max 120}]} {:age -1})))
+    (t/is (= {:age ["should be at most 120"]}
+             (errors-of {:age [:int {:min 0 :max 120}]} {:age "121"})))
+    (t/is (= {:age ["should be an integer"]}
+             (errors-of {:age [:int {:min 0 :max 120}]} {:age "abc"}))))
+
+  (t/testing "constrained :double coerces and enforces bounds"
+    (t/is (= {:ratio 0.5} (c/validate {:ratio [:double {:min 0.0 :max 1.0}]} {:ratio "0.5"})))
+    (t/is (= {:ratio 1.0} (c/validate {:ratio [:double {:min 0.0 :max 1.0}]} {:ratio 1})))
+    (t/is (= {:ratio ["should be at most 1.0"]}
+             (errors-of {:ratio [:double {:min 0.0 :max 1.0}]} {:ratio "1.5"}))))
+
+  (t/testing "constrained :string enforces length"
+    (t/is (= {:name "Alice"} (c/validate {:name [:string {:min 1 :max 100}]} {:name "Alice"})))
+    (t/is (= {:name ["should be at least 1 character"]}
+             (errors-of {:name [:string {:min 1 :max 100}]} {:name ""})))
+    (t/is (= {:name ["should be at most 3 characters"]}
+             (errors-of {:name [:string {:min 1 :max 3}]} {:name "abcd"}))))
+
+  (t/testing "regex schema"
+    (t/is (= {:slug "abc"} (c/validate {:slug [:re #"^[a-z]+$"]} {:slug "abc"})))
+    (t/is (= {:slug ["should match regex"]}
+             (errors-of {:slug [:re #"^[a-z]+$"]} {:slug "ab1"})))
+    (t/is (= {:slug ["should match regex"]}
+             (errors-of {:slug [:re #"^[a-z]+$"]} {:slug 42}))))
+
+  (t/testing "constrained types inside containers"
+    (t/is (= {:scores [1 2] :maybe nil :tags #{"a"} :m {:x 3}}
+             (c/validate {:scores [[:int {:min 0}]]
+                          :maybe [:optional [:int {:min 1}]]
+                          :tags [:set [:re #"^[a-z]$"]]
+                          :m [:map-of :keyword [:int {:max 10}]]}
+                         {:scores ["1" "2"] :maybe nil :tags #{"a"} :m {"x" "3"}})))
+    (t/is (= {:scores [nil ["should be at least 0"]]}
+             (errors-of {:scores [[:int {:min 0}]]} {:scores ["1" "-2"]}))))
+
+  (t/testing "constrained types in unions and defaults"
+    (t/is (= {:id 5} (c/validate {:id [:or [:int {:min 0}] :string]} {:id "5"})))
+    (t/is (= {:id "-5"} (c/validate {:id [:or [:int {:min 0}] :string]} {:id "-5"})))
+    (t/is (= {:n 1} (c/validate {:n [:default [:int {:min 1}] 1]} {})))))
+
+(def ^:private Range
+  [:validate {:min :int :max :int} #(<= (:min %) (:max %)) "min must be <= max"])
+
+(t/deftest field-validator-test
+  (t/testing "field-level validator with message"
+    (t/is (= {:age 4} (c/validate {:age [:validate :int even? "must be even"]} {:age "4"})))
+    (t/is (= {:age ["must be even"]}
+             (errors-of {:age [:validate :int even? "must be even"]} {:age "3"}))))
+
+  (t/testing "field-level validator without message"
+    (t/is (= {:age 4} (c/validate {:age [:validate :int even?]} {:age 4})))
+    (t/is (= {:age ["unknown error"]}
+             (errors-of {:age [:validate :int even?]} {:age 3}))))
+
+  (t/testing "type error is reported instead of predicate error"
+    (t/is (= {:age ["should be an integer"]}
+             (errors-of {:age [:validate :int even? "must be even"]} {:age "x"}))))
+
+  (t/testing "validator over constrained type"
+    (t/is (= {:age ["should be at least 0"]}
+             (errors-of {:age [:validate [:int {:min 0}] even? "must be even"]} {:age -3})))
+    (t/is (= {:age ["must be even"]}
+             (errors-of {:age [:validate [:int {:min 0}] even? "must be even"]} {:age 3}))))
+
+  (t/testing "validator inside optional, default, vector, map-of, and set"
+    (let [schema {:o [:optional [:validate :int even? "even"]]
+                  :d [:default [:validate :int even? "even"] 2]
+                  :v [[:validate :int even? "even"]]
+                  :m [:map-of :keyword [:validate :int even? "even"]]
+                  :s [:set [:validate :int even? "even"]]}]
+      (t/is (= {:o nil :d 2 :v [2 4] :m {:a 6} :s #{8}}
+               (c/validate schema {:o nil :v ["2" "4"] :m {"a" "6"} :s #{"8"}})))
+      (t/is (= {:o ["even"] :d ["even"] :v [nil ["even"]] :m {:a ["even"]} :s #{["even"]}}
+               (errors-of schema {:o 1 :d 3 :v [2 5] :m {:a 7} :s #{9}}))))))
+
+(t/deftest model-validator-test
+  (t/testing "top-level cross-field validator"
+    (t/is (= {:min 1 :max 5}
+             (c/validate Range {:min "1" :max "5" :extra true})))
+    (t/is (= ["min must be <= max"]
+             (errors-of Range {:min "10" :max "5"})))
+    (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Validation failed"
+            (c/validate Range {:min "10" :max "5"}))))
+
+  (t/testing "ex-data keeps original value and schema"
+    (let [data (try (c/validate Range {:min "10" :max "5"})
+                    (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+      (t/is (= {:min "10" :max "5"} (:value data)))
+      (t/is (= Range (:schema data)))))
+
+  (t/testing "field errors are reported without running the predicate"
+    (t/is (= {:max ["missing required key"]}
+             (errors-of Range {:min 1})))
+    (t/is (= {:min ["should be an integer"]}
+             (errors-of Range {:min "a" :max 2}))))
+
+  (t/testing "nested cross-field validator"
+    (t/is (= {:range {:min 1 :max 2}}
+             (c/validate {:range Range} {:range {:min "1" :max "2" :extra 0}})))
+    (t/is (= {:range ["min must be <= max"]}
+             (errors-of {:range Range} {:range {:min 10 :max 5}}))))
+
+  (t/testing "nested validator inside vector and optional"
+    (t/is (= {:ranges [{:min 1 :max 2}] :maybe nil}
+             (c/validate {:ranges [Range] :maybe [:optional Range]}
+                         {:ranges [{:min "1" :max "2"}] :maybe nil})))
+    (t/is (= {:ranges [nil ["min must be <= max"]]}
+             (errors-of {:ranges [Range]} {:ranges [{:min 1 :max 2} {:min 3 :max 1}]}))))
+
+  (t/testing "chained validators"
+    (let [schema [:validate Range #(< (- (:max %) (:min %)) 10) "span too wide"]]
+      (t/is (= {:min 1 :max 5} (c/validate schema {:min 1 :max 5})))
+      (t/is (= ["span too wide"] (errors-of schema {:min 1 :max 50})))
+      (t/is (= ["min must be <= max"] (errors-of schema {:min 9 :max 5})))))
+
+  (t/testing "defaults are applied before the cross-field predicate"
+    (let [schema [:validate {:min :int :max [:default :int 10]}
+                  #(<= (:min %) (:max %)) "min must be <= max"]]
+      (t/is (= {:min 5 :max 10} (c/validate schema {:min "5"})))
+      (t/is (= ["min must be <= max"] (errors-of schema {:min "11"})))
+      (t/is (= {:min ["missing required key"]} (errors-of schema {})))
+      (t/is (= {:min ["should be an integer"]} (errors-of schema {:min "x"})))))
+
+  (t/testing "nested defaults are applied before a nested cross-field predicate"
+    (let [schema {:range [:validate {:min [:default :int 0] :max :int}
+                          #(<= (:min %) (:max %)) "min must be <= max"]}]
+      (t/is (= {:range {:min 0 :max 3}} (c/validate schema {:range {:max "3"}})))
+      (t/is (= {:range ["min must be <= max"]} (errors-of schema {:range {:max -1}})))))
+
+  (t/testing "predicate sees stripped map"
+    (let [schema [:validate {:a :int} #(= #{:a} (set (keys %))) "extra keys"]]
+      (t/is (= {:a 1} (c/validate schema {:a "1" :b 2}))))))
+
+(t/deftest to-malli-constraints-test
+  (t/testing "constrained primitives are kept as-is"
+    (t/is (= [:map [:age [:int {:min 0 :max 120}]] [:ratio [:double {:min 0.0 :max 1.0}]] [:name [:string {:min 1}]]]
+             (c/->malli {:age [:int {:min 0 :max 120}]
+                         :ratio [:double {:min 0.0 :max 1.0}]
+                         :name [:string {:min 1}]}))))
+
+  (t/testing "regex schema converts to Malli :re"
+    (let [pattern #"^[a-z]+$"]
+      (t/is (= [:map [:slug [:re pattern]]]
+               (c/->malli {:slug [:re pattern]})))))
+
+  (t/testing ":validate converts to :and with :fn"
+    (t/is (= [:and :int [:fn even?]]
+             (c/->malli [:validate :int even?])))
+    (t/is (= [:and :int [:fn {:error/message "must be even"} even?]]
+             (c/->malli [:validate :int even? "must be even"]))))
+
+  (t/testing "cross-field validator with {:closed true}"
+    (let [pred #(<= (:min %) (:max %))]
+      (t/is (= [:map {:closed true}
+                [:range [:and
+                         [:map {:closed true} [:min :int] [:max :int]]
+                         [:fn {:error/message "bad"} pred]]]]
+               (c/->malli {:range [:validate {:min :int :max :int} pred "bad"]} {:closed true}))))))

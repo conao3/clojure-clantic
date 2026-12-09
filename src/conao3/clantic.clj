@@ -33,6 +33,22 @@
   (and (vector? v) (= 2 (count v)) (= :set (first v))))
 (m/=> set-schema? [:=> [:cat :any] :boolean])
 
+(def ^:private constrainable-types
+  #{:string :int :double :boolean :keyword :symbol :uuid})
+
+(defn- constrained-schema? [v]
+  (and (vector? v)
+       (= 2 (count v))
+       (contains? constrainable-types (first v))
+       (map? (second v))))
+(m/=> constrained-schema? [:=> [:cat :any] :boolean])
+
+(defn- validate-schema? [v]
+  (and (vector? v)
+       (contains? #{3 4} (count v))
+       (= :validate (first v))))
+(m/=> validate-schema? [:=> [:cat :any] :boolean])
+
 (declare schema->malli)
 
 (defn- convert-schema
@@ -41,6 +57,17 @@
    (cond
      (nil? v) :nil
      (fn? v) (convert-schema (v) opts)
+     (validate-schema? v) (let [[_ inner pred error-message] v
+                                inner-malli (convert-schema inner opts)
+                                pred (if (::guard-validators opts)
+                                       (let [inner-valid? (m/validator inner-malli)]
+                                         (fn [x] (or (not (inner-valid? x)) (pred x))))
+                                       pred)]
+                            [:and
+                             inner-malli
+                             (if error-message
+                               [:fn {:error/message error-message} pred]
+                               [:fn pred])])
      (default-schema? v) (convert-schema (second v) opts)
      (optional-schema? v) [:maybe (convert-schema (second v) opts)]
      (union-schema? v) (into [:or] (map #(convert-schema % opts) (rest v)))
@@ -75,7 +102,7 @@
                      [:=> [:cat :map] [:vector :any]]
                      [:=> [:cat :map [:maybe :map]] [:vector :any]]])
 
-(declare coerce-by-schema coerce-value)
+(declare coerce-by-schema coerce-value select-value)
 
 (defn- coerce-to-type [target-type v]
   (try
@@ -145,6 +172,12 @@
   (cond
     (fn? schema-v) (coerce-value (schema-v) v)
     (keyword? schema-v) (coerce-to-type schema-v v)
+    (constrained-schema? schema-v) (coerce-to-type (first schema-v) v)
+    (validate-schema? schema-v) (let [inner (second schema-v)
+                                      coerced (coerce-value inner v)]
+                                  (if (m/validate (convert-schema inner) coerced)
+                                    (select-value inner coerced)
+                                    coerced))
     (default-schema? schema-v) (coerce-value (second schema-v) v)
     (optional-schema? schema-v) (when (some? v) (coerce-value (second schema-v) v))
     (union-schema? schema-v) (try-coerce-union (rest schema-v) v)
@@ -180,6 +213,7 @@
 (defn- select-value [schema-v v]
   (cond
     (fn? schema-v) (select-value (schema-v) v)
+    (validate-schema? schema-v) (select-value (second schema-v) v)
     (default-schema? schema-v) (select-value (second schema-v) v)
     (optional-schema? schema-v) (when (some? v) (select-value (second schema-v) v))
     (map-of-schema? schema-v) (if (map? v)
@@ -214,7 +248,7 @@
 
 (defn- explain-humanized [schema value]
   (some-> (m/explain schema value) me/humanize))
-(m/=> explain-humanized [:=> [:cat :any :any] [:maybe :map]])
+(m/=> explain-humanized [:=> [:cat :any :any] [:maybe [:or :map [:vector :any]]]])
 
 (defn ->malli
   "Convert a clantic schema into a standard Malli schema.
@@ -227,12 +261,24 @@
                [:=> [:cat :any] :any]
                [:=> [:cat :any :map] :any]])
 
-(defn validate [schema value]
-  (let [coerced-value (coerce-by-schema schema value)
-        malli-schema (schema->malli schema)]
+(def ^:private Model
+  [:schema {:registry {::model [:or
+                                :map
+                                [:and
+                                 [:vector :any]
+                                 [:cat [:= :validate] [:schema [:ref ::model]] [:fn ifn?] [:? :string]]]]}}
+   ::model])
+
+(defn validate
+  "Coerce `value` with `schema`, validate it, and return the cleaned map.
+  `schema` is a map schema or a `[:validate schema pred]` /
+  `[:validate schema pred error-message]` vector wrapping one."
+  [schema value]
+  (let [coerced-value (coerce-value schema value)
+        malli-schema (convert-schema schema {::guard-validators true})]
     (if (m/validate malli-schema coerced-value)
-      (select-by-schema schema coerced-value)
+      (select-value schema coerced-value)
       (throw (ex-info "Validation failed" {:errors (explain-humanized malli-schema coerced-value)
                                            :value value
                                            :schema schema})))))
-(m/=> validate [:=> [:cat :map :map] :map])
+(m/=> validate [:=> [:cat Model :map] :map])
