@@ -1,234 +1,88 @@
-<p align="center"><img src="docs/assets/banner.png" alt="clantic: Validate and convert Clojure data with simple, declarative schemas" width="880"></p>
+<p align="center"><img src="docs/assets/banner.png" alt="clantic: Validate, coerce, and clean Clojure maps in one call" width="880"></p>
 
-<p align="center"><strong>Validate and convert Clojure data with simple, declarative schemas</strong></p>
+<p align="center"><strong>Validate, coerce, and clean Clojure maps in one call</strong></p>
 
-<p align="center"><a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/clojure-clantic" alt="License"></a> <a href="https://github.com/conao3/clojure-clantic/stargazers"><img src="https://img.shields.io/github/stars/conao3/clojure-clantic?style=flat" alt="GitHub stars"></a></p>
+<p align="center"><a href="https://github.com/conao3/clojure-clantic/actions/workflows/ci.yml"><img src="https://github.com/conao3/clojure-clantic/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/clojure-clantic" alt="License"></a> <a href="https://github.com/conao3/clojure-clantic/stargazers"><img src="https://img.shields.io/github/stars/conao3/clojure-clantic?style=flat" alt="GitHub stars"></a></p>
 
-<p align="center"><a href="#installation">Installation</a> | <a href="#quick-start">Quick Start</a> | <a href="#license">License</a></p>
+<p align="center"><a href="#installation">Installation</a> | <a href="#malli-interop">Malli Interop</a> | <a href="#schema-reference">Schema Reference</a> | <a href="#license">License</a></p>
 
 <h1>clantic</h1>
 
-A data validation and coercion library for Clojure, inspired by Python's pydantic. Built on top of malli, clantic provides a declarative, intuitive API for validating and transforming data structures.
+**clantic** blends **Clojure** and **Pydantic**: a data validation and coercion library built on top of [Malli](https://github.com/metosin/malli) that turns plain map schemas into a single validate-and-coerce call.
 
-## Features
+## The problem: boilerplate around Malli boundaries
 
-- Declarative schema definitions using Clojure data structures
-- Automatic type coercion (e.g., strings to integers)
-- Nested map and collection support
-- Union types, enums, and optional fields
-- Java time types support (LocalDate, LocalDateTime, etc.)
-- Clean, readable DSL for complex schemas
+At an HTTP, JSON, or CLI boundary, you usually want four things at once: coerce strings into numbers, keywords, UUIDs, or `java.time` values; fill defaults; drop unknown keys; and throw readable field errors on failure.
 
-## Installation
-
-Add to your `deps.edn`:
+With raw Malli, even a 4-field map requires nested `[:map ...]` vectors plus manual transformer wiring:
 
 ```clojure
-{:deps {io.github.conao/clojure-clantic {:git/tag "v0.1.0" :git/sha "xxxxxxx"}}}
+(require '[malli.core :as m]
+         '[malli.error :as me]
+         '[malli.transform :as mt])
+
+(def UserSchema
+  [:map
+   [:name :string]
+   [:age :int]
+   [:joined-on [:fn #(instance? java.time.LocalDate %)]]
+   [:role {:optional true :default :member} :keyword]])
+
+(def transformer
+  (mt/transformer
+    mt/strip-extra-keys-transformer
+    mt/default-value-transformer
+    mt/string-transformer
+    (mt/transformer
+      {:decoders
+       {:local-date #(if (string? %) (java.time.LocalDate/parse %) %)}})))
+
+(let [value (m/decode UserSchema raw-input transformer)]
+  (when-not (m/validate UserSchema value)
+    (throw (ex-info "Validation failed"
+                    {:errors (me/humanize (m/explain UserSchema value))})))
+  value)
 ```
 
-## Quick Start
+`malli.experimental.lite` shortens the schema syntax, yet you still assemble transformers and `java.time` decoders yourself at every boundary.
 
-```clojure
-(require '[conao3.clantic :as c])
+## One-call solution
 
-;; Basic validation with auto-coercion
-(c/validate {:name :string :age :int}
-            {:name "Alice" :age "30"})
-;;=> {:name "Alice" :age 30}
-
-;; Extra keys are automatically stripped
-(c/validate {:a :int} {:a 42 :b 2})
-;;=> {:a 42}
-```
-
-## Primitive Types
-
-| Type | Description | Coercion Example |
-|------|-------------|------------------|
-| `:string` | String values | - |
-| `:int` | Integer values | `"42"` -> `42` |
-| `:double` | Floating-point values | `"3.14"` -> `3.14`, `3` -> `3.0` |
-| `:boolean` | Boolean values | `"true"` -> `true` |
-| `:keyword` | Clojure keywords | `"foo"` -> `:foo` |
-| `:symbol` | Clojure symbols | `"foo"` -> `foo` |
-| `:uuid` | UUID values | `"550e8400-..."` -> `#uuid "550e8400-..."` |
-| `:nil` | Nil values | - |
-
-## Date and Time Types
-
-| Type | Java Class | Example Input |
-|------|------------|---------------|
-| `:local-date` | LocalDate | `"2024-01-15"` |
-| `:local-time` | LocalTime | `"10:30:00"` |
-| `:local-date-time` | LocalDateTime | `"2024-01-15T10:30:00"` |
-| `:offset-date-time` | OffsetDateTime | `"2024-01-15T10:30:00+09:00"` |
-
-```clojure
-(c/validate {:date :local-date}
-            {:date "2024-01-15"})
-;;=> {:date #object[java.time.LocalDate "2024-01-15"]}
-```
-
-## Composite Types
-
-### Nested Maps
-
-```clojure
-(c/validate {:user {:name :string :age :int}}
-            {:user {:name "Alice" :age 30}})
-;;=> {:user {:name "Alice" :age 30}}
-```
-
-### Vectors
-
-```clojure
-(c/validate {:ids [:int]}
-            {:ids [1 2 3]})
-;;=> {:ids [1 2 3]}
-
-(c/validate {:users [{:name :string}]}
-            {:users [{:name "Alice"} {:name "Bob"}]})
-;;=> {:users [{:name "Alice"} {:name "Bob"}]}
-```
-
-### Sets
-
-```clojure
-(c/validate {:tags [:set :string]}
-            {:tags #{"a" "b" "c"}})
-;;=> {:tags #{"a" "b" "c"}}
-```
-
-### Typed Maps
-
-```clojure
-(c/validate {:headers [:map-of :keyword :string]}
-            {:headers {:content-type "application/json"}})
-;;=> {:headers {:content-type "application/json"}}
-
-;; Values are coerced automatically
-(c/validate {:scores [:map-of :string :int]}
-            {:scores {"alice" "100" "bob" "85"}})
-;;=> {:scores {"alice" 100 "bob" 85}}
-```
-
-## Union Types
-
-```clojure
-(c/validate {:id [:or :string :int]}
-            {:id "abc"})
-;;=> {:id "abc"}
-
-(c/validate {:id [:or :string :int]}
-            {:id 123})
-;;=> {:id 123}
-
-;; The first matching type wins when coercion is possible
-(c/validate {:id [:or :int :string]}
-            {:id "42"})
-;;=> {:id 42}
-```
-
-## Enum Types
-
-```clojure
-(c/validate {:status [:enum "active" "inactive" "pending"]}
-            {:status "active"})
-;;=> {:status "active"}
-
-(c/validate {:role [:enum :admin :user :guest]}
-            {:role :admin})
-;;=> {:role :admin}
-
-;; Using predefined values
-(def StatusEnum ["active" "inactive" "pending"])
-(c/validate {:status [:enum StatusEnum]}
-            {:status "active"})
-;;=> {:status "active"}
-```
-
-## Modifiers
-
-### Optional Fields
-
-```clojure
-(c/validate {:name :string :age [:optional :int]}
-            {:name "Alice"})
-;;=> {:name "Alice"}
-
-(c/validate {:name :string :age [:optional :int]}
-            {:name "Alice" :age nil})
-;;=> {:name "Alice" :age nil}
-```
-
-### Default Values
-
-```clojure
-(c/validate {:name :string :age [:default :int 0]}
-            {:name "Alice"})
-;;=> {:name "Alice" :age 0}
-```
-
-## Typing DSL
-
-For more readable schema definitions, use the typing namespace:
+Write the schema as a plain Clojure map and call `c/validate`:
 
 ```clojure
 (require '[conao3.clantic :as c])
-(require '[conao3.clantic.typing :as ct])
 
-(c/validate {:name ct/str :age ct/int}
-            {:name "Alice" :age 30})
-
-(c/validate {:ids (ct/seq ct/int)}
-            {:ids [1 2 3]})
-
-(c/validate {:tags (ct/set-of ct/keyword)}
-            {:tags #{:a :b}})
-
-(c/validate {:data (ct/map-of ct/keyword ct/str)}
-            {:data {:a "1" :b "2"}})
-
-(c/validate {:id (ct/union ct/str ct/int)}
-            {:id 123})
-
-(c/validate {:status (ct/enum "active" "inactive")}
-            {:status "active"})
-
-(c/validate {:age (ct/optional ct/int)}
-            {})
-
-(c/validate {:age (ct/default ct/int 0)}
-            {})
+(c/validate
+  {:name :string
+   :age :int
+   :joined-on :local-date
+   :role [:default :keyword :member]}
+  {:name "Alice"
+   :age "30"
+   :joined-on "2026-01-15"
+   :extra "ignored"})
 ```
 
-### DSL Reference
+### Before (raw boundary input)
 
-| Function | Returns | Description |
-|----------|---------|-------------|
-| `ct/str` | `:string` | String type |
-| `ct/int` | `:int` | Integer type |
-| `ct/double` | `:double` | Floating-point type |
-| `ct/bool` | `:boolean` | Boolean type |
-| `ct/keyword` | `:keyword` | Keyword type |
-| `ct/symbol` | `:symbol` | Symbol type |
-| `ct/uuid` | `:uuid` | UUID type |
-| `ct/local-date` | `:local-date` | LocalDate type |
-| `ct/local-time` | `:local-time` | LocalTime type |
-| `ct/local-date-time` | `:local-date-time` | LocalDateTime type |
-| `ct/offset-date-time` | `:offset-date-time` | OffsetDateTime type |
-| `(ct/seq schema)` | `[schema]` | Vector of values |
-| `(ct/set-of schema)` | `[:set schema]` | Set of values |
-| `(ct/map-of k v)` | `[:map-of k v]` | Map with typed keys and values |
-| `(ct/union & schemas)` | `[:or ...]` | Union type |
-| `(ct/enum & values)` | `[:enum ...]` | Enum type |
-| `(ct/optional schema)` | `[:optional schema]` | Optional field |
-| `(ct/default schema v)` | `[:default schema v]` | Field with default value |
+```clojure
+{:name "Alice"
+ :age "30"
+ :joined-on "2026-01-15"
+ :extra "ignored"}
+```
 
-## Error Handling
+### After (`c/validate` output)
 
-Validation errors throw exceptions with detailed information:
+```clojure
+{:name "Alice"
+ :age 30
+ :joined-on #object[java.time.LocalDate 0x... "2026-01-15"]
+ :role :member}
+```
+
+Invalid input throws `clojure.lang.ExceptionInfo` with humanized Malli errors in `ex-data`:
 
 ```clojure
 (try
@@ -240,14 +94,181 @@ Validation errors throw exceptions with detailed information:
 ;;    :schema {:age :int}}
 ```
 
+## Installation
+
+Add `clantic` to your `deps.edn`:
+
+```clojure
+;; Clojars
+{:deps {io.github.conao3/clantic {:mvn/version "0.1.0"}}}
+```
+
+Or track `master` directly via Git deps:
+
+```clojure
+{:deps {io.github.conao3/clojure-clantic
+        {:git/url "https://github.com/conao3/clojure-clantic"
+         :git/sha "<commit-sha>"}}}
+```
+
+## Malli Interop
+
+Every `clantic` schema converts back to a standard Malli schema with `c/->malli`, so you can reuse the same definitions with `malli.json-schema`, `malli.generator`, Reitit, or static checkers like [cljsound](https://github.com/conao3/rust-cljsound):
+
+```clojure
+(c/->malli {:name :string
+            :age [:optional :int]
+            :role [:default :keyword :user]})
+;;=> [:map
+;;    [:name :string]
+;;    [:age {:optional true} [:maybe :int]]
+;;    [:role {:optional true} :keyword]]
+
+;; Emit closed map schemas recursively (useful for strict Malli or cljsound contracts)
+(c/->malli {:user {:name :string}} {:closed true})
+;;=> [:map {:closed true}
+;;    [:user [:map {:closed true}
+;;            [:name :string]]]]
+```
+
+## Schema Reference
+
+### Primitive Types
+
+| Type | Description | Coercion Example |
+| --- | --- | --- |
+| `:string` | String values | `"hello"` -> `"hello"` |
+| `:int` | Integer values | `"42"` -> `42` |
+| `:double` | Floating-point values | `"3.14"` -> `3.14`, `3` -> `3.0` |
+| `:boolean` | Boolean values | `"true"` -> `true`, `"false"` -> `false` |
+| `:keyword` | Clojure keywords | `"foo"` -> `:foo` |
+| `:symbol` | Clojure symbols | `"foo"` -> `foo` |
+| `:uuid` | UUID values | `"550e8400-..."` -> `#uuid "550e8400-..."` |
+| `:nil` | Nil values | `nil` -> `nil` |
+
+### Date and Time Types
+
+| Type | Java Class | Coercion Example |
+| --- | --- | --- |
+| `:local-date` | `java.time.LocalDate` | `"2024-01-15"` |
+| `:local-time` | `java.time.LocalTime` | `"10:30:00"` |
+| `:local-date-time` | `java.time.LocalDateTime` | `"2024-01-15T10:30:00"` |
+| `:offset-date-time` | `java.time.OffsetDateTime` | `"2024-01-15T10:30:00+09:00"` |
+
+```clojure
+(c/validate {:date :local-date}
+            {:date "2024-01-15"})
+;;=> {:date #object[java.time.LocalDate "2024-01-15"]}
+```
+
+### Composite Types
+
+```clojure
+;; Nested maps (extra keys are stripped at every level)
+(c/validate {:user {:name :string :age :int}}
+            {:user {:name "Alice" :age "30" :unused true}})
+;;=> {:user {:name "Alice" :age 30}}
+
+;; Vectors
+(c/validate {:ids [:int] :users [{:name :string}]}
+            {:ids ["1" "2" "3"] :users [{:name "Alice" :extra 1}]})
+;;=> {:ids [1 2 3] :users [{:name "Alice"}]}
+
+;; Sets
+(c/validate {:tags [:set :keyword]}
+            {:tags #{"a" "b"}})
+;;=> {:tags #{:a :b}}
+
+;; Typed maps
+(c/validate {:scores [:map-of :string :int]}
+            {:scores {"alice" "100" "bob" "85"}})
+;;=> {:scores {"alice" 100 "bob" 85}}
+```
+
+### Unions and Enums
+
+```clojure
+;; First matching branch wins when coercion succeeds
+(c/validate {:id [:or :int :string]} {:id "42"})
+;;=> {:id 42}
+
+(c/validate {:id [:or :string :int]} {:id "42"})
+;;=> {:id "42"}
+
+;; Inline or predefined enum values
+(def StatusEnum ["active" "inactive" "pending"])
+(c/validate {:status [:enum StatusEnum]} {:status "active"})
+;;=> {:status "active"}
+```
+
+### Optional Fields and Defaults
+
+```clojure
+;; Optional key can be omitted or nil
+(c/validate {:name :string :age [:optional :int]} {:name "Alice"})
+;;=> {:name "Alice"}
+
+(c/validate {:name :string :age [:optional :int]} {:name "Alice" :age nil})
+;;=> {:name "Alice" :age nil}
+
+;; Default value applied when key is absent
+(c/validate {:name :string :age [:default :int 0]} {:name "Alice"})
+;;=> {:name "Alice" :age 0}
+```
+
+### Typing DSL
+
+If you prefer editor completion and symbol checks over raw keywords, use `conao3.clantic.typing`:
+
+```clojure
+(require '[conao3.clantic :as c]
+         '[conao3.clantic.typing :as ct])
+
+(c/validate {:name ct/str
+             :age (ct/default ct/int 0)
+             :ids (ct/seq ct/int)
+             :tags (ct/set-of ct/keyword)
+             :headers (ct/map-of ct/keyword ct/str)
+             :id (ct/union ct/int ct/str)
+             :status (ct/enum "active" "inactive")
+             :nickname (ct/optional ct/str)}
+            {:name "Alice"
+             :ids ["1" "2"]
+             :tags #{"admin"}
+             :headers {"x-req" "1"}
+             :id "42"
+             :status "active"})
+```
+
+| Symbol | Returns | Description |
+| --- | --- | --- |
+| `ct/str` | `:string` | String type |
+| `ct/int` | `:int` | Integer type |
+| `ct/double` | `:double` | Floating-point type |
+| `ct/bool` | `:boolean` | Boolean type |
+| `ct/keyword` | `:keyword` | Keyword type |
+| `ct/symbol` | `:symbol` | Symbol type |
+| `ct/uuid` | `:uuid` | UUID type |
+| `ct/local-date` | `:local-date` | `java.time.LocalDate` |
+| `ct/local-time` | `:local-time` | `java.time.LocalTime` |
+| `ct/local-date-time` | `:local-date-time` | `java.time.LocalDateTime` |
+| `ct/offset-date-time` | `:offset-date-time` | `java.time.OffsetDateTime` |
+| `(ct/seq schema)` | `[schema]` | Vector of values |
+| `(ct/set-of schema)` | `[:set schema]` | Set of values |
+| `(ct/map-of k v)` | `[:map-of k v]` | Map with typed keys and values |
+| `(ct/union & schemas)` | `[:or ...]` | Union type |
+| `(ct/enum & values)` | `[:enum ...]` | Enum type |
+| `(ct/optional schema)` | `[:optional schema]` | Optional field |
+| `(ct/default schema v)` | `[:default schema v]` | Field with default value |
+
 ## Development
 
 ```bash
-make repl  # Start REPL
-make test  # Run tests
-make lint  # Run clj-kondo
+nix develop --command make check   # Format check, clj-kondo, and tests
+nix develop --command make jar     # Build jar and pom.xml under target/
+nix develop --command make repl    # Start nREPL with CIDER middleware
 ```
 
 ## License
 
-See LICENSE file.
+Apache-2.0. See [LICENSE](LICENSE).
