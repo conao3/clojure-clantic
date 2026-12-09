@@ -13,4 +13,12 @@
          :jvm-opts ["-Djdk.attach.allowAttachSelf"]
          :main-opts ["-m" "nrepl.cmdline"
                      "--interactive"
-                     "--middleware" "[cider.nrepl/cider-middleware]"]}}}
+                     "--middleware" "[cider.nrepl/cider-middleware]"]}
+  :build {:deps {io.github.clojure/tools.build {:git/tag "v0.10.14" :git/sha "1176afd"}
+                 slipset/deps-deploy {:mvn/version "0.2.5"}}
+          :ns-default build
+          :build/project {:lib io.github.conao3/clantic
+                          :version "0.0.0"
+                          :description "Pydantic-inspired data validation, coercion, and extra-key stripping for Clojure built on Malli."
+                          :url "https://github.com/conao3/clojure-clantic"
+                          :license "Apache-2.0"}}}}

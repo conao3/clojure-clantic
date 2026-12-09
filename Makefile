@@ -1,5 +1,34 @@
 .PHONY: all
-all:
+all: check
+
+.PHONY: check
+check: format-check lint test
+
+.PHONY: format
+format:
+	nix fmt
+	cljstyle fix src test dev build.clj
+
+.PHONY: format-check
+format-check:
+	nix fmt -- --ci
+	cljstyle check src test dev build.clj
+
+.PHONY: lint
+lint:
+	clj-kondo --lint src test dev
+
+.PHONY: test
+test:
+	clojure -M:dev -m cognitect.test-runner
+
+.PHONY: jar
+jar:
+	clojure -T:build jar
+
+.PHONY: deploy
+deploy:
+	clojure -T:build deploy
 
 .PHONY: repl
 repl:
@@ -8,14 +37,6 @@ repl:
 .PHONY: update
 update:
 	clojure -Sdeps '{:deps {com.github.liquidz/antq {:mvn/version "RELEASE"}}}' -M -m antq.core --upgrade --force
-
-.PHONY: test
-test:
-	clojure -M:dev -m cognitect.test-runner
-
-.PHONY: lint
-lint:
-	clj-kondo --lint src test dev
 
 .PHONY: clean
 clean:

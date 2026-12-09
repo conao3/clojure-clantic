@@ -1,4 +1,6 @@
 {
+  description = "clantic: Pydantic-inspired data validation and coercion for Clojure built on Malli";
+
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     flake-parts.url = "github:hercules-ci/flake-parts";
@@ -18,7 +20,7 @@
       ];
 
       perSystem =
-        { pkgs, ... }:
+        { pkgs, config, ... }:
         let
           jdk = pkgs.jdk25;
           clojure = pkgs.clojure.override { inherit jdk; };
@@ -31,6 +33,7 @@
               clj-kondo
               cljstyle
               uv
+              config.treefmt.build.wrapper
             ];
           };
 
