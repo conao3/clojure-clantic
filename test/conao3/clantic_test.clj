@@ -55,7 +55,7 @@
     (t/is (= {:v :foo} (c/validate {:v :keyword} {:v :foo})))
     (t/is (= {:v :foo} (c/validate {:v :keyword} {:v "foo"})))
     (t/is (thrown? clojure.lang.ExceptionInfo
-                   (c/validate {:v :keyword} {:v nil}))))
+            (c/validate {:v :keyword} {:v nil}))))
 
   (t/testing ":symbol"
     (t/is (= {:v 'foo} (c/validate {:v :symbol} {:v 'foo})))
@@ -505,3 +505,62 @@
     (t/is (= {:name "test"}
              (c/validate {:name :string :tags [:optional [:set :string]]}
                          {:name "test"})))))
+
+(t/deftest edge-cases-test
+  (t/testing "optional nested map preserves nil"
+    (t/is (= {:user nil}
+             (c/validate {:user [:optional {:name :string}]}
+                         {:user nil}))))
+
+  (t/testing "optional vector preserves nil"
+    (t/is (= {:ids nil}
+             (c/validate {:ids [:optional [:int]]}
+                         {:ids nil}))))
+
+  (t/testing "non-map for nested map throws Validation failed"
+    (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Validation failed"
+            (c/validate {:user {:name :string}}
+                        {:user "not-a-map"}))))
+
+  (t/testing "non-vector for vector schema throws Validation failed"
+    (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Validation failed"
+            (c/validate {:ids [:int]}
+                        {:ids 123}))))
+
+  (t/testing "non-set for set schema throws Validation failed"
+    (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Validation failed"
+            (c/validate {:tags [:set :string]}
+                        {:tags ["a" "b"]}))))
+
+  (t/testing "non-map for map-of schema throws Validation failed"
+    (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Validation failed"
+            (c/validate {:headers [:map-of :keyword :string]}
+                        {:headers "not-a-map"}))))
+
+  (t/testing "defaults applied inside map-of nested maps"
+    (t/is (= {:users {:alice {:name "Alice" :role :user}}}
+             (c/validate {:users [:map-of :keyword {:name :string :role [:default :keyword :user]}]}
+                         {:users {:alice {:name "Alice" :extra 1}}}))))
+
+  (t/testing "defaults applied inside set of maps"
+    (t/is (= {:items #{{:name "a" :count 0}}}
+             (c/validate {:items [:set {:name :string :count [:default :int 0]}]}
+                         {:items #{{:name "a"}}})))))
+
+(t/deftest to-malli-test
+  (t/testing "converts map schema to Malli map"
+    (t/is (= [:map
+              [:name :string]
+              [:age {:optional true} [:maybe :int]]
+              [:role {:optional true} :keyword]
+              [:tags [:set :keyword]]]
+             (c/->malli {:name :string
+                         :age [:optional :int]
+                         :role [:default :keyword :user]
+                         :tags [:set :keyword]}))))
+
+  (t/testing "converts nested maps with {:closed true}"
+    (t/is (= [:map {:closed true}
+              [:user [:map {:closed true}
+                      [:name :string]]]]
+             (c/->malli {:user {:name :string}} {:closed true})))))
