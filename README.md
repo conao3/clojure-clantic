@@ -100,7 +100,7 @@ Add `clantic` to your `deps.edn`:
 
 ```clojure
 ;; Clojars
-{:deps {io.github.conao3/clantic {:mvn/version "0.1.0"}}}
+{:deps {io.github.conao3/clantic {:mvn/version "0.2.0"}}}
 ```
 
 Or track `master` directly via Git deps:

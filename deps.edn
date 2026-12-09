@@ -18,7 +18,7 @@
                  slipset/deps-deploy {:mvn/version "0.2.5"}}
           :ns-default build
           :build/project {:lib io.github.conao3/clantic
-                          :version "0.1.0"
+                          :version "0.2.0"
                           :description "Pydantic-inspired data validation, coercion, and extra-key stripping for Clojure built on Malli."
                           :url "https://github.com/conao3/clojure-clantic"
                           :license "Apache-2.0"}}}}
