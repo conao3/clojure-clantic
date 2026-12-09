@@ -216,6 +216,54 @@ Every `clantic` schema converts back to a standard Malli schema with `c/->malli`
 ;;=> {:name "Alice" :age 0}
 ```
 
+### Constrained Types
+
+Primitive types accept a Malli property map. Values are coerced first, then the constraints are checked:
+
+```clojure
+(c/validate {:age [:int {:min 0 :max 120}]
+             :ratio [:double {:min 0.0 :max 1.0}]
+             :name [:string {:min 1 :max 100}]
+             :slug [:re #"^[a-z]+$"]}
+            {:age "30" :ratio "0.5" :name "Alice" :slug "alice"})
+;;=> {:age 30 :ratio 0.5 :name "Alice" :slug "alice"}
+
+(c/validate {:age [:int {:min 0 :max 120}]} {:age "121"})
+;; throws, :errors {:age ["should be at most 120"]}
+```
+
+### Custom Validators
+
+`[:validate schema pred]` and `[:validate schema pred error-message]` coerce with `schema`, then run `pred` on the result. Use them on a single field:
+
+```clojure
+(c/validate {:age [:validate :int even? "must be even"]} {:age "3"})
+;; throws, :errors {:age ["must be even"]}
+```
+
+Wrap a map schema to check several fields together, either as a nested field or as the whole model. Defaults are filled in before `pred` runs, and `pred` only runs once every field is valid:
+
+```clojure
+(def Range
+  [:validate {:min :int :max [:default :int 10]}
+   #(<= (:min %) (:max %))
+   "min must be <= max"])
+
+(c/validate Range {:min "5"})
+;;=> {:min 5 :max 10}
+
+(c/validate Range {:min "11"})
+;; throws, :errors ["min must be <= max"]
+
+(c/validate Range {})
+;; throws, :errors {:min ["missing required key"]}
+
+(c/validate {:range Range} {:range {:min 20 :max 5}})
+;; throws, :errors {:range ["min must be <= max"]}
+```
+
+Validators compose: `[:validate Range pred2 msg2]` runs `Range` first. They also work inside `:optional`, `:default`, vectors, `:map-of`, and `:set`. `c/->malli` converts them to `[:and schema [:fn {:error/message msg} pred]]`.
+
 ### Typing DSL
 
 If you prefer editor completion and symbol checks over raw keywords, use `conao3.clantic.typing`:
@@ -245,6 +293,10 @@ If you prefer editor completion and symbol checks over raw keywords, use `conao3
 | `ct/str` | `:string` | String type |
 | `ct/int` | `:int` | Integer type |
 | `ct/double` | `:double` | Floating-point type |
+| `(ct/str opts)` | `[:string opts]` | Constrained string, e.g. `{:min 1}` |
+| `(ct/int opts)` | `[:int opts]` | Constrained integer, e.g. `{:min 0 :max 120}` |
+| `(ct/double opts)` | `[:double opts]` | Constrained floating-point number |
+| `(ct/re pattern)` | `[:re pattern]` | String matching a regex |
 | `ct/bool` | `:boolean` | Boolean type |
 | `ct/keyword` | `:keyword` | Keyword type |
 | `ct/symbol` | `:symbol` | Symbol type |
@@ -260,6 +312,8 @@ If you prefer editor completion and symbol checks over raw keywords, use `conao3
 | `(ct/enum & values)` | `[:enum ...]` | Enum type |
 | `(ct/optional schema)` | `[:optional schema]` | Optional field |
 | `(ct/default schema v)` | `[:default schema v]` | Field with default value |
+| `(ct/validate schema pred)` | `[:validate schema pred]` | Custom validator |
+| `(ct/validate schema pred msg)` | `[:validate schema pred msg]` | Custom validator with error message |
 
 ## Development
 

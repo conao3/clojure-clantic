@@ -13,16 +13,18 @@
 - [x] Literal type - `[:enum "a" "b" "c"]`
 - [x] Enum support - `[:enum EnumVector]`
 - [x] DateTime types - `:local-date`, `:local-time`, `:local-date-time`, `:offset-date-time`
-- [ ] Constrained string types - email, URL, regex pattern
-- [ ] Constrained numeric types - min/max, positive, negative
+- [x] Constrained string types - length, regex pattern (`[:string {:min 1}]`, `[:re #"..."]`)
+- [ ] Constrained string types - email, URL
+- [x] Constrained numeric types - min/max (`[:int {:min 0 :max 120}]`)
+- [ ] Constrained numeric types - positive, negative shorthands
 - [x] Set type - `[:set :int]`
 - [x] Map with typed keys/values - `[:map-of :keyword :string]`
 
 ## Schema Features
 
 - [ ] Field aliases
-- [ ] Custom validators (field-level)
-- [ ] Model validators (cross-field validation)
+- [x] Custom validators (field-level) - `[:validate :int even? "must be even"]`
+- [x] Model validators (cross-field validation) - `[:validate {:min :int :max :int} pred msg]`
 - [ ] Computed fields
 - [ ] Nested model references
 
