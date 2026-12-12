@@ -4,7 +4,7 @@
 
 <p align="center"><a href="https://github.com/conao3/clojure-clantic/actions/workflows/ci.yml"><img src="https://github.com/conao3/clojure-clantic/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/clojure-clantic" alt="License"></a> <a href="https://github.com/conao3/clojure-clantic/stargazers"><img src="https://img.shields.io/github/stars/conao3/clojure-clantic?style=flat" alt="GitHub stars"></a></p>
 
-<p align="center"><a href="#installation">Installation</a> | <a href="#malli-interop">Malli Interop</a> | <a href="#schema-reference">Schema Reference</a> | <a href="#license">License</a></p>
+<p align="center"><a href="#installation">Installation</a> | <a href="#compiled-decoders">Compiled Decoders</a> | <a href="#malli-interop">Malli Interop</a> | <a href="#schema-reference">Schema Reference</a> | <a href="#license">License</a></p>
 
 <h1>clantic</h1>
 
@@ -110,6 +110,63 @@ Or track `master` directly via Git deps:
         {:git/url "https://github.com/conao3/clojure-clantic"
          :git/sha "<commit-sha>"}}}
 ```
+
+## Compiled Decoders
+
+Compile a schema once and reuse the decoder for each input, such as rows returned by a Grafir resolver. The compiled decoder API is available through the Git dependency.
+
+```clojure
+(require '[conao3.clantic :as c])
+
+(def row-decoder
+  (c/compile-decoder
+    {:name :string
+     :score [:default :int 0]
+     :badges [{:level :int}]
+     :nickname [:optional :string]}))
+
+(c/decode-result row-decoder {:name "Ada" :badges [{:level "2"}]})
+;;=> {:ok {:name "Ada" :score 0 :badges [{:level 2}]}}
+
+(c/decode-result row-decoder {:name "Ada" :badges [{:level "invalid"}]})
+;;=> {:error [{:path [:badges 0 :level] :code :invalid-value}]}
+
+(c/output-schema row-decoder)
+;;=> [:map {:closed true}
+;;    [:name :string]
+;;    [:score :int]
+;;    [:badges [:vector [:map {:closed true} [:level :int]]]]
+;;    [:nickname {:optional true} [:maybe :string]]]
+```
+
+`decode-result` coerces and validates defaults on omission. A supplied `nil`
+is validated as a value and stays present when accepted. Custom predicates run
+after the underlying value is decoded, with defaults filled and extra keys
+removed from Clantic map literals.
+
+An issue contains a path and one of four codes.
+
+| Code | Meaning |
+| --- | --- |
+| `:missing-key` | A required map entry was absent |
+| `:invalid-value` | The value failed its type or constraint check |
+| `:predicate-failed` | A custom Clantic predicate rejected the decoded value |
+| `:decoder-exception` | A predicate or input operation raised an exception |
+
+Paths start at `[]` and use declared field names and zero-based collection
+indices. Typed maps use the entry's iteration index followed by `:key` or
+`:value` so input keys stay out of error results. Set and typed map indices
+follow iteration order. Unions use the first successful branch and combine
+distinct issues when every branch fails.
+
+`output-schema` returns a Malli form for the successful value, with literal
+Clantic maps closed recursively and defaulted entries marked required. It
+retains the underlying shape of `[:validate ...]` for consumers such as
+Grafir and cljsound. The decoder enforces the predicate at runtime. Malli
+forms passed through directly keep their own validation rules and report
+failures at the containing path. Forms containing JVM predicates or regex
+objects require a Clojure runtime and may be outside static tools' supported
+schema subset.
 
 ## Malli Interop
 

@@ -282,3 +282,177 @@
                                            :value value
                                            :schema schema})))))
 (m/=> validate [:=> [:cat Model :map] :map])
+
+(deftype ^:private CompiledDecoder [decode form])
+
+(def ^:private Decoder [:fn #(instance? CompiledDecoder %)])
+(def ^:private Issue [:map {:closed true} [:path [:vector :any]] [:code :keyword]])
+(def ^:private DecodeResult
+  [:or [:map {:closed true} [:ok :any]]
+   [:map {:closed true} [:error [:vector {:min 1} Issue]]]])
+
+(defn- issue [path code]
+  {:error [{:path path :code code}]})
+(m/=> issue [:=> [:cat [:vector :any] :keyword] DecodeResult])
+
+(defn- collect-results [target results]
+  (let [[values issues]
+        (reduce (fn [[values issues] result]
+                  (if-let [errors (:error result)]
+                    [values (into issues errors)]
+                    [(conj values (:ok result)) issues]))
+                [target []]
+                results)]
+    (if (seq issues) {:error issues} {:ok values})))
+(m/=> collect-results [:=> [:cat coll? [:sequential DecodeResult]] DecodeResult])
+
+(defn- resolve-schema [schema]
+  (if (fn? schema) (recur (schema)) schema))
+(m/=> resolve-schema [:=> [:cat :any] :any])
+
+(declare compile-node)
+
+(defn- compile-map-node [schema]
+  (let [fields (mapv (fn [[key schema]]
+                       (let [schema (resolve-schema schema)]
+                         (assoc (compile-node schema)
+                                :key key
+                                :optional? (optional-schema? schema)
+                                :default? (default-schema? schema)
+                                :default (when (default-schema? schema) (nth schema 2)))))
+                     schema)]
+    {:form (into [:map {:closed true}]
+                 (map (fn [{:keys [key optional? form]}]
+                        (if optional? [key {:optional true} form] [key form])))
+                 fields)
+     :decode
+     (fn [value path]
+       (if (map? value)
+         (collect-results
+          {}
+          (keep (fn [{:keys [key optional? default? default decode]}]
+                  (let [field-path (conj path key)]
+                    (cond
+                      (or default? (contains? value key))
+                      (let [result (decode (get value key default) field-path)]
+                        (if (:error result) result {:ok [key (:ok result)]}))
+
+                      optional? nil
+                      :else (issue field-path :missing-key))))
+                fields))
+         (issue path :invalid-value)))}))
+(m/=> compile-map-node [:=> [:cat :map] :map])
+
+(defn- compile-collection-node [type accepts? target schema]
+  (let [{:keys [form decode]} (compile-node schema)]
+    {:form [type form]
+     :decode (fn [value path]
+               (if (accepts? value)
+                 (collect-results target (map-indexed (fn [index item]
+                                                        (decode item (conj path index)))
+                                                      value))
+                 (issue path :invalid-value)))}))
+(m/=> compile-collection-node [:=> [:cat :keyword ifn? coll? :any] :map])
+
+(defn- compile-map-of-node [[_ key-schema value-schema]]
+  (let [{key-form :form decode-key :decode} (compile-node key-schema)
+        {value-form :form decode-value :decode} (compile-node value-schema)]
+    {:form [:map-of key-form value-form]
+     :decode
+     (fn [value path]
+       (if (map? value)
+         (collect-results
+          {}
+          (map-indexed (fn [index [key item]]
+                         (let [entry-path (conj path index)
+                               key-result (decode-key key (conj entry-path :key))
+                               value-result (decode-value item (conj entry-path :value))]
+                           (collect-results [] [key-result value-result])))
+                       value))
+         (issue path :invalid-value)))}))
+(m/=> compile-map-of-node [:=> [:cat [:vector :any]] :map])
+
+(defn- compile-union-node [schemas]
+  (let [branches (mapv compile-node schemas)]
+    {:form (into [:or] (map :form) branches)
+     :decode (fn [value path]
+               (loop [[branch & remaining] branches
+                      issues []]
+                 (if branch
+                   (let [result ((:decode branch) value path)]
+                     (if-let [errors (:error result)]
+                       (recur remaining (into issues errors))
+                       result))
+                   {:error (into [] (distinct) issues)})))}))
+(m/=> compile-union-node [:=> [:cat [:sequential :any]] :map])
+
+(defn- compile-validator-node [[_ schema pred]]
+  (let [{:keys [decode] :as node} (compile-node schema)]
+    (assoc node :decode
+           (fn [value path]
+             (let [result (decode value path)]
+               (if (:error result)
+                 result
+                 (try
+                   (if (pred (:ok result)) result (issue path :predicate-failed))
+                   (catch Exception _ (issue path :decoder-exception))
+                   (catch AssertionError _ (issue path :decoder-exception)))))))))
+(m/=> compile-validator-node [:=> [:cat [:vector :any]] :map])
+
+(defn- compile-leaf-node [schema]
+  (let [form (convert-schema schema)
+        valid? (m/validator form)
+        target (if (constrained-schema? schema) (first schema) schema)]
+    {:form form
+     :decode (fn [value path]
+               (try
+                 (let [coerced (if (keyword? target) (coerce-to-type target value) value)]
+                   (if (valid? coerced)
+                     {:ok coerced}
+                     (issue path :invalid-value)))
+                 (catch Exception _ (issue path :decoder-exception))
+                 (catch AssertionError _ (issue path :decoder-exception))))}))
+(m/=> compile-leaf-node [:=> [:cat :any] :map])
+
+(defn- compile-node [schema]
+  (let [schema (resolve-schema schema)]
+    (cond
+      (map? schema) (compile-map-node schema)
+      (default-schema? schema) (compile-node (second schema))
+      (optional-schema? schema) (let [{:keys [form decode]} (compile-node (second schema))]
+                                  {:form [:maybe form]
+                                   :decode (fn [value path]
+                                             (if (nil? value) {:ok nil} (decode value path)))})
+      (validate-schema? schema) (compile-validator-node schema)
+      (union-schema? schema) (compile-union-node (rest schema))
+      (map-of-schema? schema) (compile-map-of-node schema)
+      (set-schema? schema) (compile-collection-node :set set? #{} (second schema))
+      (vector-schema? schema) (compile-collection-node :vector sequential? [] (first schema))
+      :else (compile-leaf-node schema))))
+(m/=> compile-node [:=> [:cat :any] :map])
+
+(defn compile-decoder
+  "Compile a Clantic schema once for reuse with decode-result and output-schema.
+  Schema compilation errors are raised here."
+  [schema]
+  (let [{:keys [decode form]} (compile-node schema)]
+    (CompiledDecoder. decode (m/form (m/schema form)))))
+(m/=> compile-decoder [:=> [:cat :any] Decoder])
+
+(defn decode-result
+  "Coerce and validate input using a compiled decoder. Returns {:ok value} or
+  {:error [{:path [...] :code keyword} ...]}."
+  [^CompiledDecoder decoder value]
+  (try
+    ((.-decode decoder) value [])
+    (catch Exception _ (issue [] :decoder-exception))
+    (catch AssertionError _ (issue [] :decoder-exception))))
+(m/=> decode-result [:=> [:cat Decoder :any] DecodeResult])
+
+(defn output-schema
+  "Return the Malli form for successful decoded values. Clantic maps are closed
+  and defaulted map entries are required. Custom validators contribute their
+  underlying shape and are checked during decoding."
+  [^CompiledDecoder decoder]
+  (.-form decoder))
+(m/=> output-schema [:=> [:cat Decoder] :any])

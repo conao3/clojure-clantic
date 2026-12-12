@@ -1,7 +1,137 @@
 (ns conao3.clantic-test
   (:require
+   [clojure.edn :as edn]
    [clojure.test :as t]
-   [conao3.clantic :as c]))
+   [conao3.clantic :as c]
+   [conao3.clantic.typing :as ct]
+   [malli.core :as m]))
+
+(t/deftest compiled-decoder-contract-test
+  (let [expansions (atom 0)
+        decoder (c/compile-decoder
+                 {:name (fn [] (swap! expansions inc) ct/str)
+                  :score (fn [] (ct/default ct/int "0"))
+                  :nickname (fn [] (ct/optional ct/str))
+                  :profile {:rank [:default [:optional :int] nil]}
+                  :flags [:map-of :keyword :boolean]})
+        form (c/output-schema decoder)
+        base {:name "Ada" :profile {:extra true} :flags {"active" "true"} :private "discard"}
+        first-result (c/decode-result decoder base)
+        second-result (c/decode-result decoder (assoc base :nickname nil :score "42"))]
+    (t/is (= {:ok {:name "Ada" :score 0 :profile {:rank nil} :flags {:active true}}}
+             first-result))
+    (t/is (= {:ok (assoc (:ok first-result) :nickname nil :score 42)} second-result))
+    (t/is (= 1 @expansions))
+    (t/is (= [:map {:closed true}
+              [:name :string]
+              [:score :int]
+              [:nickname {:optional true} [:maybe :string]]
+              [:profile [:map {:closed true} [:rank [:maybe :int]]]]
+              [:flags [:map-of :keyword :boolean]]]
+             form))
+    (t/is (= form (edn/read-string (pr-str form))))
+    (t/is (m/validate form (:ok first-result)))
+    (t/is (m/validate form (:ok second-result)))
+    (t/is (not (m/validate form (dissoc (:ok first-result) :score))))
+    (t/is (not (m/validate form (assoc-in (:ok first-result) [:profile :extra] true))))
+    (t/is (= {:error [{:path [:score] :code :invalid-value}]}
+             (c/decode-result decoder (assoc base :score nil))))))
+
+(t/deftest compiled-decoder-issues-test
+  (t/testing "nested field names and vector indices"
+    (let [decoder (c/compile-decoder {:users [{:name :string :score [:int {:min 0}]}]})]
+      (t/is (= {:error [{:path [:users 1 :score] :code :invalid-value}
+                        {:path [:users 2 :name] :code :missing-key}]}
+               (c/decode-result decoder {:users [{:name "Ada" :score "1"}
+                                                 {:name "Ben" :score "-1"}
+                                                 {:score "2"}]})))
+      (t/is (= {:error [{:path [] :code :invalid-value}]}
+               (c/decode-result decoder nil)))))
+
+  (t/testing "dynamic keys and set members do not appear in errors"
+    (let [decoder (c/compile-decoder {:users [:map-of :int {:score :int}]
+                                      :tags [:set :int]})]
+      (t/is (= {:error [{:path [:users 0 :key] :code :invalid-value}
+                        {:path [:users 0 :value :score] :code :invalid-value}
+                        {:path [:tags 0] :code :invalid-value}]}
+               (c/decode-result decoder {:users {"private-key" {:score "private-score"}}
+                                         :tags #{"private-tag"}})))))
+
+  (t/testing "default values are decoded and checked"
+    (let [decoder (c/compile-decoder {:score [:default [:int {:min 0}] "-1"]
+                                      :label [:default :boolean false]})]
+      (t/is (= {:error [{:path [:score] :code :invalid-value}]}
+               (c/decode-result decoder {})))
+      (t/is (= {:ok {:score 7 :label false}}
+               (c/decode-result decoder {:score "7"})))))
+
+  (t/testing "a missing required nullable field differs from an explicit nil"
+    (let [decoder (c/compile-decoder {:value [:or :nil :int]})]
+      (t/is (= {:error [{:path [:value] :code :missing-key}]} (c/decode-result decoder {})))
+      (t/is (= {:ok {:value nil}} (c/decode-result decoder {:value nil}))))))
+
+(t/deftest compiled-decoder-predicates-test
+  (let [seen (atom [])
+        decoder (c/compile-decoder
+                 {:range [:validate {:min :int :max [:default :int 10]}
+                          (fn [{:keys [min max] :as value}]
+                            (swap! seen conj value)
+                            (when (= min 99)
+                              (throw (ex-info "secret exception" {:value value})))
+                            (<= min max))
+                          "secret error message"]})]
+    (t/is (= {:ok {:range {:min 1 :max 10}}}
+             (c/decode-result decoder {:range {:min "1" :private true}})))
+    (t/is (= {:error [{:path [:range :min] :code :invalid-value}]}
+             (c/decode-result decoder {:range {:min "secret"}})))
+    (t/is (= {:error [{:path [:range] :code :predicate-failed}]}
+             (c/decode-result decoder {:range {:min 11}})))
+    (t/is (= {:error [{:path [:range] :code :decoder-exception}]}
+             (c/decode-result decoder {:range {:min 99}})))
+    (t/is (= [{:min 1 :max 10} {:min 11 :max 10} {:min 99 :max 10}] @seen))
+    (t/is (= [:map {:closed true} [:range [:map {:closed true} [:min :int] [:max :int]]]]
+             (c/output-schema decoder)))))
+
+(t/deftest compiled-decoder-union-test
+  (let [decoder (c/compile-decoder
+                 [:or [:validate {:score [:default :int 0]} #(pos? (:score %))]
+                  {:label :string}])]
+    (t/is (= {:ok {:score 2}}
+             (c/decode-result decoder {:score "2" :label "alternative"})))
+    (t/is (= {:ok {:label "alternative"}}
+             (c/decode-result decoder {:score "-2" :label "alternative"})))
+    (t/is (= {:error [{:path [:score] :code :invalid-value}
+                      {:path [:label] :code :missing-key}]}
+             (c/decode-result decoder {:score "private"})))
+    (t/is (= {:error [{:path [] :code :invalid-value}]}
+             (c/decode-result decoder [])))))
+
+(t/deftest compiled-decoder-malli-passthrough-test
+  (let [schema [:map [:score :int]]
+        decoder (c/compile-decoder schema)]
+    (t/is (= schema (c/output-schema decoder)))
+    (t/is (= {:ok {:score 1 :additional true}}
+             (c/decode-result decoder {:score 1 :additional true})))
+    (t/is (= {:error [{:path [] :code :invalid-value}]}
+             (c/decode-result decoder {:score "1"})))))
+
+(t/deftest compiled-decoder-coercions-test
+  (let [decoder (c/compile-decoder {:date :local-date
+                                    :roles [:set :keyword]
+                                    :ratios [:double]
+                                    :kind [:enum ["fast" "slow"]]})
+        date (java.time.LocalDate/of 2026 1 15)
+        result (c/decode-result decoder {:date "2026-01-15"
+                                         :roles #{"reader" "writer"}
+                                         :ratios '("1.5" 2)
+                                         :kind "fast"})]
+    (t/is (= {:ok {:date date :roles #{:reader :writer} :ratios [1.5 2.0] :kind "fast"}}
+             result))
+    (t/is (m/validate (c/output-schema decoder) (:ok result))))
+
+  (t/testing "schema errors surface during compilation"
+    (t/is (thrown? clojure.lang.ExceptionInfo
+            (c/compile-decoder {:unknown :invalid-schema-type})))))
 
 (t/deftest validate-test
   (t/testing "returns value for valid data"
