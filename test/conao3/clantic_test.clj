@@ -4,7 +4,8 @@
    [clojure.test :as t]
    [conao3.clantic :as c]
    [conao3.clantic.typing :as ct]
-   [malli.core :as m]))
+   [malli.core :as m]
+   [malli.transform :as mt]))
 
 (t/deftest compiled-decoder-contract-test
   (let [expansions (atom 0)
@@ -866,3 +867,129 @@
                          [:map {:closed true} [:min :int] [:max :int]]
                          [:fn {:error/message "bad"} pred]]]]
                (c/->malli {:range [:validate {:min :int :max :int} pred "bad"]} {:closed true}))))))
+
+(t/deftest shared-default-and-presence-test
+  (let [schema {:settings (fn [] (ct/default
+                                  {:limits [(ct/default ct/int "0")]
+                                   :mode [:default :keyword "safe"]
+                                   :note (fn [] (ct/optional ct/str))}
+                                  {:limits '("2" "3") :unused true}))
+                :required [:or :nil :int]}
+        decoder (c/compile-decoder schema)
+        cleaned {:settings {:limits [2 3] :mode :safe} :required nil}]
+    (t/is (= cleaned (c/validate schema {:required nil})))
+    (t/is (= {:ok cleaned} (c/decode-result decoder {:required nil})))
+    (t/is (= {:required ["missing required key"]} (errors-of schema {})))
+    (t/is (= {:settings ["invalid type"]} (errors-of schema {:settings nil :required nil})))
+    (t/is (= [:map
+              [:mode {:optional true} :keyword]
+              [:note {:optional true} [:maybe :string]]]
+             (c/->malli {:mode (fn [] (ct/default ct/keyword "safe"))
+                         :note (fn [] (ct/optional ct/str))})))
+    (t/is (m/validate (c/output-schema decoder) cleaned)))
+
+  (t/testing "omitted invalid defaults fail like supplied values"
+    (let [schema {:settings [:default {:ports [[:int {:min 1}]]} {:ports ["0"]}]}]
+      (t/is (= {:settings {:ports [["should be at least 1"]]}} (errors-of schema {})))
+      (t/is (= {:error [{:path [:settings :ports 0] :code :invalid-value}]}
+               (c/decode-result (c/compile-decoder schema) {}))))))
+
+(t/deftest shared-validator-order-test
+  (let [seen (atom [])
+        schema {:entry [:or [:validate {:level [:default :int "2"]}
+                             (fn [entry] (swap! seen conj [:level entry]) (even? (:level entry)))]
+                        [:validate {:label :string}
+                         (fn [entry] (swap! seen conj [:label entry]) true)]]}
+        decoder (c/compile-decoder schema)]
+    (doseq [run [(fn [value] (c/validate schema value))
+                 (fn [value] (:ok (c/decode-result decoder value)))]]
+      (reset! seen [])
+      (t/is (= {:entry {:level 2}} (run {:entry {:label "later" :unknown 1}})))
+      (t/is (= [[:level {:level 2}]] @seen))
+      (reset! seen [])
+      (t/is (= {:entry {:label "later"}} (run {:entry {:level "1" :label "later"}})))
+      (t/is (= [[:level {:level 1}] [:label {:label "later"}]] @seen))
+      (reset! seen [])
+      (t/is (= {:entry {:label "later"}} (run {:entry {:level "invalid" :label "later"}})))
+      (t/is (= [[:label {:label "later"}]] @seen)))))
+
+(t/deftest typed-map-collision-test
+  (let [schema {:scores [:map-of :keyword :int]}
+        raw {:scores (array-map "ready" "1" :ready "2" :different "3")}
+        decoder (c/compile-decoder schema)]
+    (t/is (= {:error [{:path [:scores 1 :key] :code :key-collision}]}
+             (c/decode-result decoder raw)))
+    (t/is (= {:scores ["multiple input keys resolve to the same key"]} (errors-of schema raw)))
+    (t/is (= {:error [{:path [:scores 1 :key] :code :key-collision}
+                      {:path [:scores 2 :value] :code :invalid-value}]}
+             (c/decode-result decoder (assoc-in raw [:scores :different] "invalid"))))
+    (t/is (= {:scores {:different ["should be an integer"]
+                       :malli/error ["multiple input keys resolve to the same key"]}}
+             (errors-of schema (assoc-in raw [:scores :different] "invalid"))))
+    (t/is (= {:ok {:scores {:ready 1 :different 3}}}
+             (c/decode-result decoder (update raw :scores dissoc :ready)))))
+  (t/testing "keys can also collide after nested map cleaning"
+    (let [decoder (c/compile-decoder [:map-of {:id :int} :boolean])
+          values (array-map {:id "1" :other true} true {:id 1} false)]
+      (t/is (= {:error [{:path [1 :key] :code :key-collision}]}
+               (c/decode-result decoder values)))))
+  (t/testing "sets retain their normal deduplication behavior"
+    (t/is (= {:ids #{1}} (c/validate {:ids [:set :int]} {:ids #{"1" 1}})))))
+
+(t/deftest path-local-decoder-exception-test
+  (let [called (atom 0)
+        schema {:rows [{:score [:validate :int (fn [_]
+                                                 (swap! called inc)
+                                                 (throw (ex-info "not a public message" {})))]}]}
+        decoder (c/compile-decoder schema)]
+    (t/is (= {:error [{:path [:rows 0 :score] :code :decoder-exception}
+                      {:path [:rows 1 :score] :code :invalid-value}]}
+             (c/decode-result decoder {:rows [{:score 2} {:score "wrong"}]})))
+    (t/is (= {:rows [{:score ["decoder raised an exception"]}
+                     {:score ["should be an integer"]}]}
+             (errors-of schema {:rows [{:score 2} {:score "wrong"}]})))
+    (t/is (= 2 @called))
+    (t/is (= {:error [{:path [:rows] :code :decoder-exception}]}
+             (c/decode-result decoder {:rows (lazy-seq (throw (AssertionError. "synthetic")))})))
+    (t/is (= {:error [{:path [] :code :invalid-value}]} (c/decode-result decoder [])))
+    (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Validation failed" (c/validate schema [])))))
+
+(t/deftest malli-transformers-test
+  (let [schema {:score [:validate [:int {:min 1}] even? "must be even"]
+                :fallback [:default :int "points:6"]
+                :maybe [:optional :int]
+                :raw [:map {:closed true} [:count :int]]}
+        transformer (mt/transformer
+                     {:decoders {:int (fn [value]
+                                        (if (and (string? value) (.startsWith ^String value "points:"))
+                                          (parse-long (subs value 7))
+                                          value))}})
+        opts {:transformer transformer}
+        decoder (c/compile-decoder schema opts)
+        raw {:score "points:4" :maybe nil :raw {:count "points:2"} :ignored 1}
+        expected {:score 4 :fallback 6 :maybe nil :raw {:count 2}}]
+    (t/is (= expected (c/validate schema raw opts)))
+    (t/is (= {:ok expected} (c/decode-result decoder raw)))
+    (t/is (= {:ok (assoc expected :score 8)} (c/decode-result decoder (assoc raw :score "8"))))
+    (t/is (m/validate (c/output-schema decoder) expected))
+    (t/is (= {:error [{:path [:score] :code :invalid-value}
+                      {:path [:fallback] :code :invalid-value}
+                      {:path [:raw] :code :invalid-value}]}
+             (c/decode-result (c/compile-decoder schema) raw)))
+    (t/is (= {:error [{:path [:score] :code :invalid-value}]}
+             (c/decode-result decoder (assoc raw :score "points:0"))))
+    (t/is (= {:error [{:path [:score] :code :predicate-failed}]}
+             (c/decode-result decoder (assoc raw :score "points:3"))))
+    (t/is (= {:error [{:path [:raw] :code :invalid-value}]}
+             (c/decode-result decoder (assoc-in raw [:raw :extra] 1))))
+    (t/is (= {:raw {:count ["should be an integer"]}}
+             (try
+               (c/validate schema (assoc-in raw [:raw :count] "invalid") opts)
+               (catch clojure.lang.ExceptionInfo e (:errors (ex-data e)))))))
+
+  (t/testing "exceptions from a custom transformer stay at its leaf"
+    (let [transformer (mt/transformer
+                       {:decoders {:int (fn [_] (throw (Exception. "not a public message")))}})
+          decoder (c/compile-decoder {:attrs {:count :int}} {:transformer transformer})]
+      (t/is (= {:error [{:path [:attrs :count] :code :decoder-exception}]}
+               (c/decode-result decoder {:attrs {:count 2}}))))))

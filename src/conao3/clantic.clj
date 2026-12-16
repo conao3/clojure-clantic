@@ -49,6 +49,10 @@
        (= :validate (first v))))
 (m/=> validate-schema? [:=> [:cat :any] :boolean])
 
+(defn- resolve-schema [schema]
+  (if (fn? schema) (recur (schema)) schema))
+(m/=> resolve-schema [:=> [:cat :any] :any])
+
 (declare schema->malli)
 
 (defn- convert-schema
@@ -57,14 +61,9 @@
    (cond
      (nil? v) :nil
      (fn? v) (convert-schema (v) opts)
-     (validate-schema? v) (let [[_ inner pred error-message] v
-                                inner-malli (convert-schema inner opts)
-                                pred (if (::guard-validators opts)
-                                       (let [inner-valid? (m/validator inner-malli)]
-                                         (fn [x] (or (not (inner-valid? x)) (pred x))))
-                                       pred)]
+     (validate-schema? v) (let [[_ inner pred error-message] v]
                             [:and
-                             inner-malli
+                             (convert-schema inner opts)
                              (if error-message
                                [:fn {:error/message error-message} pred]
                                [:fn pred])])
@@ -93,16 +92,14 @@
    (let [header (if (:closed opts) [:map {:closed true}] [:map])]
      (->> schema
           (map (fn [[k v]]
-                 (cond
-                   (optional-schema? v) [k {:optional true} (convert-schema v opts)]
-                   (default-schema? v) [k {:optional true} (convert-schema v opts)]
-                   :else [k (convert-schema v opts)])))
+                 (let [v (resolve-schema v)]
+                   (if (or (optional-schema? v) (default-schema? v))
+                     [k {:optional true} (convert-schema v opts)]
+                     [k (convert-schema v opts)]))))
           (into header)))))
 (m/=> schema->malli [:function
                      [:=> [:cat :map] [:vector :any]]
                      [:=> [:cat :map [:maybe :map]] [:vector :any]]])
-
-(declare coerce-by-schema coerce-value select-value)
 
 (defn- coerce-to-type [target-type v]
   (try
@@ -156,100 +153,6 @@
     (catch Exception _ v)))
 (m/=> coerce-to-type [:=> [:cat :keyword :any] :any])
 
-(defn- try-coerce-union [types v]
-  (reduce
-   (fn [_ schema-type]
-     (let [coerced (coerce-value schema-type v)
-           malli-schema (convert-schema schema-type)]
-       (if (m/validate malli-schema coerced)
-         (reduced coerced)
-         v)))
-   v
-   types))
-(m/=> try-coerce-union [:=> [:cat [:sequential :any] :any] :any])
-
-(defn- coerce-value [schema-v v]
-  (cond
-    (fn? schema-v) (coerce-value (schema-v) v)
-    (keyword? schema-v) (coerce-to-type schema-v v)
-    (constrained-schema? schema-v) (coerce-to-type (first schema-v) v)
-    (validate-schema? schema-v) (let [inner (second schema-v)
-                                      coerced (coerce-value inner v)]
-                                  (if (m/validate (convert-schema inner) coerced)
-                                    (select-value inner coerced)
-                                    coerced))
-    (default-schema? schema-v) (coerce-value (second schema-v) v)
-    (optional-schema? schema-v) (when (some? v) (coerce-value (second schema-v) v))
-    (union-schema? schema-v) (try-coerce-union (rest schema-v) v)
-    (map-of-schema? schema-v) (if (map? v)
-                                (into {} (map (fn [[k val]]
-                                                [(coerce-value (nth schema-v 1) k)
-                                                 (coerce-value (nth schema-v 2) val)])
-                                              v))
-                                v)
-    (set-schema? schema-v) (if (set? v)
-                             (into #{} (map #(coerce-value (second schema-v) %) v))
-                             v)
-    (vector-schema? schema-v) (if (sequential? v)
-                                (mapv #(coerce-value (first schema-v) %) v)
-                                v)
-    (map? schema-v) (if (map? v)
-                      (coerce-by-schema schema-v v)
-                      v)
-    :else v))
-(m/=> coerce-value [:=> [:cat :any :any] :any])
-
-(defn- coerce-by-schema [schema value]
-  (->> schema
-       (map (fn [[k schema-v]]
-              (when (contains? value k)
-                [k (coerce-value schema-v (get value k))])))
-       (filter some?)
-       (into {})))
-(m/=> coerce-by-schema [:=> [:cat :map :map] :map])
-
-(declare select-by-schema)
-
-(defn- select-value [schema-v v]
-  (cond
-    (fn? schema-v) (select-value (schema-v) v)
-    (validate-schema? schema-v) (select-value (second schema-v) v)
-    (default-schema? schema-v) (select-value (second schema-v) v)
-    (optional-schema? schema-v) (when (some? v) (select-value (second schema-v) v))
-    (map-of-schema? schema-v) (if (map? v)
-                                (into {} (map (fn [[k val]]
-                                                [(select-value (nth schema-v 1) k)
-                                                 (select-value (nth schema-v 2) val)])
-                                              v))
-                                v)
-    (set-schema? schema-v) (if (set? v)
-                             (into #{} (map #(select-value (second schema-v) %) v))
-                             v)
-    (vector-schema? schema-v) (if (sequential? v)
-                                (mapv #(select-value (first schema-v) %) v)
-                                v)
-    (map? schema-v) (if (map? v)
-                      (select-by-schema schema-v v)
-                      v)
-    :else v))
-(m/=> select-value [:=> [:cat :any :any] :any])
-
-(defn- select-by-schema [schema value]
-  (->> schema
-       (map (fn [[k schema-v]]
-              (cond
-                (contains? value k) [k (select-value schema-v (get value k))]
-                (default-schema? schema-v) [k (nth schema-v 2)]
-                (optional-schema? schema-v) nil
-                :else [k (get value k)])))
-       (filter some?)
-       (into {})))
-(m/=> select-by-schema [:=> [:cat :map :map] :map])
-
-(defn- explain-humanized [schema value]
-  (some-> (m/explain schema value) me/humanize))
-(m/=> explain-humanized [:=> [:cat :any :any] [:maybe [:or :map [:vector :any]]]])
-
 (defn ->malli
   "Convert a clantic schema into a standard Malli schema.
   Pass {:closed true} to emit closed map schemas."
@@ -269,20 +172,6 @@
                                  [:cat [:= :validate] [:schema [:ref ::model]] [:fn ifn?] [:? :string]]]]}}
    ::model])
 
-(defn validate
-  "Coerce `value` with `schema`, validate it, and return the cleaned map.
-  `schema` is a map schema or a `[:validate schema pred]` /
-  `[:validate schema pred error-message]` vector wrapping one."
-  [schema value]
-  (let [coerced-value (coerce-value schema value)
-        malli-schema (convert-schema schema {::guard-validators true})]
-    (if (m/validate malli-schema coerced-value)
-      (select-value schema coerced-value)
-      (throw (ex-info "Validation failed" {:errors (explain-humanized malli-schema coerced-value)
-                                           :value value
-                                           :schema schema})))))
-(m/=> validate [:=> [:cat Model :map] :map])
-
 (deftype ^:private CompiledDecoder [decode form])
 
 (def ^:private Decoder [:fn #(instance? CompiledDecoder %)])
@@ -291,31 +180,60 @@
   [:or [:map {:closed true} [:ok :any]]
    [:map {:closed true} [:error [:vector {:min 1} Issue]]]])
 
-(defn- issue [path code]
-  {:error [{:path path :code code}]})
-(m/=> issue [:=> [:cat [:vector :any] :keyword] DecodeResult])
+(def ^:private collision-error
+  (m/schema [:any {:error/message "multiple input keys resolve to the same key"}]))
+
+(def ^:private exception-error
+  (m/schema [:any {:error/message "decoder raised an exception"}]))
+
+;; Only the throwing API collects Malli errors, which may contain input values.
+;; The compiled API exposes only declared paths, indices and issue codes.
+(defn- failure
+  ([value path code]
+   {:value value :issues [{:path path :code code}]})
+  ([value path code errors]
+   (assoc (failure value path code) :errors errors)))
+(m/=> failure [:function
+               [:=> [:cat :any [:vector :any] :keyword] :map]
+               [:=> [:cat :any [:vector :any] :keyword [:sequential :map]] :map]])
+
+(defn- structural-failure [value path code detailed?]
+  (if detailed?
+    (let [[schema type] (case code
+                          :invalid-value [:any ::m/invalid-type]
+                          :missing-key [:any ::m/missing-key]
+                          :key-collision [collision-error ::key-collision]
+                          :decoder-exception [exception-error nil])]
+      (failure value path code [{:in [] :path [] :value value :schema (m/schema schema) :type type}]))
+    (failure value path code)))
+(m/=> structural-failure [:=> [:cat :any [:vector :any] :keyword :boolean] :map])
+
+(defn- prefix-errors [result k]
+  (if (:errors result)
+    (update result :errors (fn [errors] (mapv #(update % :in (fn [path] (into [k] path))) errors)))
+    result))
+(m/=> prefix-errors [:=> [:cat :map :any] :map])
+
+(defn- merge-errors [result child]
+  (cond-> result
+    (:issues child) (update :issues (fnil into []) (:issues child))
+    (:errors child) (update :errors (fnil into []) (:errors child))))
+(m/=> merge-errors [:=> [:cat :map :map] :map])
 
 (defn- collect-results [target results]
-  (let [[values issues]
-        (reduce (fn [[values issues] result]
-                  (if-let [errors (:error result)]
-                    [values (into issues errors)]
-                    [(conj values (:ok result)) issues]))
-                [target []]
-                results)]
-    (if (seq issues) {:error issues} {:ok values})))
-(m/=> collect-results [:=> [:cat coll? [:sequential DecodeResult]] DecodeResult])
-
-(defn- resolve-schema [schema]
-  (if (fn? schema) (recur (schema)) schema))
-(m/=> resolve-schema [:=> [:cat :any] :any])
+  (reduce (fn [result child]
+            (merge-errors (update result :value conj (:value child)) child))
+          {:value target}
+          results))
+(m/=> collect-results [:=> [:cat coll? [:sequential :map]] :map])
 
 (declare compile-node)
 
-(defn- compile-map-node [schema]
-  (let [fields (mapv (fn [[key schema]]
+(defn- compile-map-node [schema opts]
+  (let [detailed? (::detailed? opts false)
+        fields (mapv (fn [[key schema]]
                        (let [schema (resolve-schema schema)]
-                         (assoc (compile-node schema)
+                         (assoc (compile-node schema opts)
                                 :key key
                                 :optional? (optional-schema? schema)
                                 :default? (default-schema? schema)
@@ -331,122 +249,180 @@
          (collect-results
           {}
           (keep (fn [{:keys [key optional? default? default decode]}]
-                  (let [field-path (conj path key)]
-                    (cond
-                      (or default? (contains? value key))
-                      (let [result (decode (get value key default) field-path)]
-                        (if (:error result) result {:ok [key (:ok result)]}))
+                  (let [field-path (conj path key)
+                        result (cond
+                                 (or default? (contains? value key))
+                                 (decode (get value key default) field-path)
 
-                      optional? nil
-                      :else (issue field-path :missing-key))))
+                                 optional? nil
+                                 :else (structural-failure nil field-path :missing-key detailed?))]
+                    (when result
+                      (-> result (update :value #(vector key %)) (prefix-errors key)))))
                 fields))
-         (issue path :invalid-value)))}))
-(m/=> compile-map-node [:=> [:cat :map] :map])
+         (structural-failure value path :invalid-value detailed?)))}))
+(m/=> compile-map-node [:=> [:cat :map :map] :map])
 
-(defn- compile-collection-node [type accepts? target schema]
-  (let [{:keys [form decode]} (compile-node schema)]
+(defn- compile-collection-node [type accepts? target schema opts]
+  (let [detailed? (::detailed? opts false)
+        {:keys [form decode]} (compile-node schema opts)]
     {:form [type form]
      :decode (fn [value path]
                (if (accepts? value)
-                 (collect-results target (map-indexed (fn [index item]
-                                                        (decode item (conj path index)))
-                                                      value))
-                 (issue path :invalid-value)))}))
-(m/=> compile-collection-node [:=> [:cat :keyword ifn? coll? :any] :map])
+                 (collect-results
+                  target
+                  (map-indexed
+                   (fn [index item]
+                     (let [result (decode item (conj path index))]
+                       (prefix-errors result (if (= type :set) (:value result) index))))
+                   value))
+                 (structural-failure value path :invalid-value detailed?)))}))
+(m/=> compile-collection-node [:=> [:cat :keyword ifn? coll? :any :map] :map])
 
-(defn- compile-map-of-node [[_ key-schema value-schema]]
-  (let [{key-form :form decode-key :decode} (compile-node key-schema)
-        {value-form :form decode-value :decode} (compile-node value-schema)]
+(defn- compile-map-of-node [[_ key-schema value-schema] opts]
+  (let [detailed? (::detailed? opts false)
+        {key-form :form decode-key :decode} (compile-node key-schema opts)
+        {value-form :form decode-value :decode} (compile-node value-schema opts)]
     {:form [:map-of key-form value-form]
      :decode
      (fn [value path]
        (if (map? value)
-         (collect-results
-          {}
-          (map-indexed (fn [index [key item]]
-                         (let [entry-path (conj path index)
-                               key-result (decode-key key (conj entry-path :key))
-                               value-result (decode-value item (conj entry-path :value))]
-                           (collect-results [] [key-result value-result])))
-                       value))
-         (issue path :invalid-value)))}))
-(m/=> compile-map-of-node [:=> [:cat [:vector :any]] :map])
+         (->
+          (reduce (fn [result [index [key item]]]
+                    (let [entry-path (conj path index)
+                          key-path (conj entry-path :key)
+                          key-result (decode-key key key-path)
+                          decoded-key (:value key-result)
+                          item-result (decode-value item (conj entry-path :value))
+                          collision? (and (not (:issues key-result)) (contains? (:seen result) decoded-key))]
+                      (cond-> (-> result
+                                  (merge-errors (prefix-errors key-result decoded-key))
+                                  (merge-errors (prefix-errors item-result decoded-key)))
+                        collision? (merge-errors (structural-failure value key-path :key-collision detailed?))
+                        (not collision?) (update :value assoc decoded-key (:value item-result))
+                        (not (:issues key-result)) (update :seen conj decoded-key))))
+                  {:value {} :seen #{}}
+                  (map-indexed vector value))
+          (dissoc :seen))
+         (structural-failure value path :invalid-value detailed?)))}))
+(m/=> compile-map-of-node [:=> [:cat [:vector :any] :map] :map])
 
-(defn- compile-union-node [schemas]
-  (let [branches (mapv compile-node schemas)]
+(defn- compile-union-node [schemas opts]
+  (let [branches (mapv #(compile-node % opts) schemas)]
     {:form (into [:or] (map :form) branches)
      :decode (fn [value path]
                (loop [[branch & remaining] branches
-                      issues []]
-                 (if branch
-                   (let [result ((:decode branch) value path)]
-                     (if-let [errors (:error result)]
-                       (recur remaining (into issues errors))
-                       result))
-                   {:error (into [] (distinct) issues)})))}))
-(m/=> compile-union-node [:=> [:cat [:sequential :any]] :map])
+                      failed nil]
+                 (let [result ((:decode branch) value path)]
+                   (if (:issues result)
+                     (let [failed (if failed (merge-errors failed result) result)]
+                       (if (seq remaining) (recur remaining failed) failed))
+                     result))))}))
+(m/=> compile-union-node [:=> [:cat [:sequential :any] :map] :map])
 
-(defn- compile-validator-node [[_ schema pred]]
-  (let [{:keys [decode] :as node} (compile-node schema)]
+(defn- compile-validator-node [[_ schema pred error-message] opts]
+  (let [detailed? (::detailed? opts false)
+        predicate-schema (when detailed?
+                           (m/schema (if error-message [:fn {:error/message error-message} pred] [:fn pred])))
+        {:keys [decode] :as node} (compile-node schema opts)]
     (assoc node :decode
            (fn [value path]
-             (let [result (decode value path)]
-               (if (:error result)
-                 result
-                 (try
-                   (if (pred (:ok result)) result (issue path :predicate-failed))
-                   (catch Exception _ (issue path :decoder-exception))
-                   (catch AssertionError _ (issue path :decoder-exception)))))))))
-(m/=> compile-validator-node [:=> [:cat [:vector :any]] :map])
+             (let [result (decode value path)
+                   decoded (:value result)]
+               (cond
+                 (:issues result) result
+                 (pred decoded) result
+                 detailed? (failure decoded path :predicate-failed
+                                    [{:in [] :path [] :value decoded :schema predicate-schema}])
+                 :else (failure decoded path :predicate-failed)))))))
+(m/=> compile-validator-node [:=> [:cat [:vector :any] :map] :map])
 
-(defn- compile-leaf-node [schema]
+(defn- compile-leaf-node [schema opts]
   (let [form (convert-schema schema)
-        valid? (m/validator form)
+        malli-schema (m/schema form)
+        detailed? (::detailed? opts false)
+        explain (when detailed? (m/explainer malli-schema))
+        valid? (when-not detailed? (m/validator malli-schema))
+        transform (when-let [transformer (:transformer opts)] (m/decoder malli-schema transformer))
         target (if (constrained-schema? schema) (first schema) schema)]
     {:form form
      :decode (fn [value path]
-               (try
-                 (let [coerced (if (keyword? target) (coerce-to-type target value) value)]
+               (let [transformed (if transform (transform value) value)
+                     coerced (if (keyword? target) (coerce-to-type target transformed) transformed)]
+                 (if detailed?
+                   (if-let [explanation (explain coerced)]
+                     (failure coerced path :invalid-value (:errors explanation))
+                     {:value coerced})
                    (if (valid? coerced)
-                     {:ok coerced}
-                     (issue path :invalid-value)))
-                 (catch Exception _ (issue path :decoder-exception))
-                 (catch AssertionError _ (issue path :decoder-exception))))}))
-(m/=> compile-leaf-node [:=> [:cat :any] :map])
+                     {:value coerced}
+                     (failure coerced path :invalid-value)))))}))
+(m/=> compile-leaf-node [:=> [:cat :any :map] :map])
 
-(defn- compile-node [schema]
-  (let [schema (resolve-schema schema)]
-    (cond
-      (map? schema) (compile-map-node schema)
-      (default-schema? schema) (compile-node (second schema))
-      (optional-schema? schema) (let [{:keys [form decode]} (compile-node (second schema))]
-                                  {:form [:maybe form]
-                                   :decode (fn [value path]
-                                             (if (nil? value) {:ok nil} (decode value path)))})
-      (validate-schema? schema) (compile-validator-node schema)
-      (union-schema? schema) (compile-union-node (rest schema))
-      (map-of-schema? schema) (compile-map-of-node schema)
-      (set-schema? schema) (compile-collection-node :set set? #{} (second schema))
-      (vector-schema? schema) (compile-collection-node :vector sequential? [] (first schema))
-      :else (compile-leaf-node schema))))
-(m/=> compile-node [:=> [:cat :any] :map])
+(defn- compile-node [schema opts]
+  (let [schema (resolve-schema schema)
+        detailed? (::detailed? opts false)
+        {:keys [decode] :as node}
+        (cond
+          (map? schema) (compile-map-node schema opts)
+          (default-schema? schema) (compile-node (second schema) opts)
+          (optional-schema? schema) (let [{:keys [form decode]} (compile-node (second schema) opts)]
+                                      {:form [:maybe form]
+                                       :decode (fn [value path]
+                                                 (if (nil? value) {:value nil} (decode value path)))})
+          (validate-schema? schema) (compile-validator-node schema opts)
+          (union-schema? schema) (compile-union-node (rest schema) opts)
+          (map-of-schema? schema) (compile-map-of-node schema opts)
+          (set-schema? schema) (compile-collection-node :set set? #{} (second schema) opts)
+          (vector-schema? schema) (compile-collection-node :vector sequential? [] (first schema) opts)
+          :else (compile-leaf-node schema opts))]
+    (assoc node :decode
+           (fn [value path]
+             (try
+               (decode value path)
+               (catch Exception _ (structural-failure value path :decoder-exception detailed?))
+               (catch AssertionError _ (structural-failure value path :decoder-exception detailed?)))))))
+(m/=> compile-node [:=> [:cat :any :map] :map])
+
+(defn validate
+  "Coerce value with a Clantic map schema (optionally wrapped in validators).
+  Return the cleaned map or throw with humanized errors in ex-data.
+  Pass {:transformer t} to decode Malli leaves before built-in coercion."
+  ([schema value] (validate schema value {}))
+  ([schema value opts]
+   (let [{:keys [decode form]} (compile-node schema (assoc opts ::detailed? true))
+         _ (m/schema form)
+         result (decode value [])]
+     (if (:issues result)
+       (let [result (update result :errors
+                            ;; Attach map-level collisions after the entry errors, if any.
+                            #(sort-by (fn [error] (if (= ::key-collision (:type error)) 1 0)) %))]
+         (throw (ex-info "Validation failed" {:errors (me/humanize result)
+                                              :value value
+                                              :schema schema})))
+       (:value result)))))
+(m/=> validate [:function
+                [:=> [:cat Model :any] :map]
+                [:=> [:cat Model :any :map] :map]])
 
 (defn compile-decoder
   "Compile a Clantic schema once for reuse with decode-result and output-schema.
+  Pass {:transformer t} to decode Malli leaves before built-in coercion.
   Schema compilation errors are raised here."
-  [schema]
-  (let [{:keys [decode form]} (compile-node schema)]
-    (CompiledDecoder. decode (m/form (m/schema form)))))
-(m/=> compile-decoder [:=> [:cat :any] Decoder])
+  ([schema] (compile-decoder schema {}))
+  ([schema opts]
+   (let [{:keys [decode form]} (compile-node schema (dissoc opts ::detailed?))]
+     (CompiledDecoder. decode (m/form (m/schema form))))))
+(m/=> compile-decoder [:function
+                       [:=> [:cat :any] Decoder]
+                       [:=> [:cat :any :map] Decoder]])
 
 (defn decode-result
   "Coerce and validate input using a compiled decoder. Returns {:ok value} or
   {:error [{:path [...] :code keyword} ...]}."
   [^CompiledDecoder decoder value]
-  (try
-    ((.-decode decoder) value [])
-    (catch Exception _ (issue [] :decoder-exception))
-    (catch AssertionError _ (issue [] :decoder-exception))))
+  (let [{:keys [issues value]} ((.-decode decoder) value [])]
+    (if (seq issues)
+      {:error (into [] (distinct) issues)}
+      {:ok value})))
 (m/=> decode-result [:=> [:cat Decoder :any] DecodeResult])
 
 (defn output-schema

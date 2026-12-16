@@ -4,7 +4,7 @@
 
 <p align="center"><a href="https://github.com/conao3/clojure-clantic/actions/workflows/ci.yml"><img src="https://github.com/conao3/clojure-clantic/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/clojure-clantic" alt="License"></a> <a href="https://github.com/conao3/clojure-clantic/stargazers"><img src="https://img.shields.io/github/stars/conao3/clojure-clantic?style=flat" alt="GitHub stars"></a></p>
 
-<p align="center"><a href="#installation">Installation</a> | <a href="#compiled-decoders">Compiled Decoders</a> | <a href="#malli-interop">Malli Interop</a> | <a href="#schema-reference">Schema Reference</a> | <a href="#license">License</a></p>
+<p align="center"><a href="#installation">Installation</a> | <a href="#compiled-decoders">Compiled Decoders</a> | <a href="#custom-malli-transformers">Transformers</a> | <a href="#malli-interop">Malli Interop</a> | <a href="#schema-reference">Schema Reference</a> | <a href="#license">License</a></p>
 
 <h1>clantic</h1>
 
@@ -144,19 +144,22 @@ is validated as a value and stays present when accepted. Custom predicates run
 after the underlying value is decoded, with defaults filled and extra keys
 removed from Clantic map literals.
 
-An issue contains a path and one of four codes.
+An issue contains a path and one of these codes:
 
 | Code | Meaning |
 | --- | --- |
 | `:missing-key` | A required map entry was absent |
 | `:invalid-value` | The value failed its type or constraint check |
 | `:predicate-failed` | A custom Clantic predicate rejected the decoded value |
-| `:decoder-exception` | A predicate or input operation raised an exception |
+| `:key-collision` | Two input keys decoded to the same typed-map key |
+| `:decoder-exception` | A predicate, transformer, or input operation raised an exception |
 
 Paths start at `[]` and use declared field names and zero-based collection
 indices. Typed maps use the entry's iteration index followed by `:key` or
 `:value` so input keys stay out of error results. Set and typed map indices
-follow iteration order. Unions use the first successful branch and combine
+follow input iteration order. Typed-map key collisions are errors instead of
+silently overwriting a value; sets still deduplicate. Unions use the first
+successful branch and combine
 distinct issues when every branch fails.
 
 `output-schema` returns a Malli form for the successful value, with literal
@@ -164,9 +167,34 @@ Clantic maps closed recursively and defaulted entries marked required. It
 retains the underlying shape of `[:validate ...]` for consumers such as
 Grafir and cljsound. The decoder enforces the predicate at runtime. Malli
 forms passed through directly keep their own validation rules and report
-failures at the containing path. Forms containing JVM predicates or regex
+failures at the containing path in `decode-result`. Forms containing JVM predicates or regex
 objects require a Clojure runtime and may be outside static tools' supported
 schema subset.
+
+## Custom Malli Transformers
+
+Pass a Malli transformer to either entry point to extend coercion without
+changing the schema:
+
+```clojure
+(require '[malli.transform :as mt])
+
+(def options {:transformer (mt/string-transformer)})
+(def schema {:batch [:map [:count :int]]})
+
+(c/validate schema {:batch {:count "2"}} options)
+;;=> {:batch {:count 2}}
+
+(c/decode-result (c/compile-decoder schema options) {:batch {:count "2"}})
+;;=> {:ok {:batch {:count 2}}}
+```
+
+The transformer runs on converted Malli leaves, including the full contents
+of a directly supplied Malli form. It runs before Clantic's built-in coercion
+and validation checks, and also applies to inserted defaults. Clantic map,
+vector, set and union shorthand still controls structure and stripping.
+An omitted optional field or an explicit `nil` in an optional field does not
+run its inner transformer.
 
 ## Malli Interop
 
@@ -268,12 +296,15 @@ Every `clantic` schema converts back to a standard Malli schema with `c/->malli`
 (c/validate {:name :string :age [:optional :int]} {:name "Alice" :age nil})
 ;;=> {:name "Alice" :age nil}
 
-;; Default value applied when key is absent
-(c/validate {:name :string :age [:default :int 0]} {:name "Alice"})
+;; Default values are coerced and checked when the key is absent
+(c/validate {:name :string :age [:default :int "0"]} {:name "Alice"})
 ;;=> {:name "Alice" :age 0}
 ```
 
-### Constrained Types
+#A supplied `nil` is not replaced by a default. It is accepted only when the
+field schema allows it. A required nullable field must still be present.
+
+## Constrained Types
 
 Primitive types accept a Malli property map. Values are coerced first, then the constraints are checked:
 
