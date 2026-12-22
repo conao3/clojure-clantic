@@ -4,6 +4,8 @@
    [conao3.clantic :as c]
    [conao3.clantic.typing :as ct]))
 
+(set! *warn-on-reflection* true)
+
 (t/deftest primitive-types-test
   (t/testing "str returns :string"
     (t/is (= :string (ct/str))))

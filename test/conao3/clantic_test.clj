@@ -8,6 +8,8 @@
    [malli.json-schema :as mj]
    [malli.transform :as mt]))
 
+(set! *warn-on-reflection* true)
+
 (defn- errors-of [schema value]
   (try
     (c/validate schema value)

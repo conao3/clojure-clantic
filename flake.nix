@@ -4,7 +4,10 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     flake-parts.url = "github:hercules-ci/flake-parts";
-    treefmt-nix.url = "github:numtide/treefmt-nix";
+    treefmt-nix = {
+      url = "github:numtide/treefmt-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
@@ -27,12 +30,12 @@
         in
         {
           devShells.default = pkgs.mkShell {
-            packages = with pkgs; [
+            packages = [
               jdk
               clojure
-              clj-kondo
-              cljstyle
-              uv
+              pkgs.clj-kondo
+              pkgs.cljstyle
+              pkgs.uv
               config.treefmt.build.wrapper
             ];
           };

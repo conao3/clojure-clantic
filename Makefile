@@ -16,7 +16,7 @@ format-check:
 
 .PHONY: lint
 lint:
-	clj-kondo --lint src test dev
+	clj-kondo --lint src test dev build.clj
 
 .PHONY: test
 test:

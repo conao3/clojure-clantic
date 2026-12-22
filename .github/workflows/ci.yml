@@ -8,11 +8,33 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - uses: cachix/install-nix-action@v32.1.1
       - run: nix develop --command make check
       - run: nix develop --command make jar
+      - name: Verify packaged JAR contents and production classpath load
+        run: |
+          nix develop --command bash -euo pipefail -c '
+            shopt -s nullglob
+            jars=(target/clantic-*.jar)
+            if [[ "${#jars[@]}" -ne 1 ]]; then
+              echo "::error::Expected exactly one target/clantic-*.jar, found ${#jars[@]}."
+              exit 1
+            fi
+            jar_path="${jars[0]}"
+            jar tf "$jar_path" | grep -qx "LICENSE"
+            jar tf "$jar_path" | grep -qx "META-INF/maven/io.github.conao3/clantic/pom.xml"
+            clojure -Srepro -Sdeps "{:paths [] :deps {io.github.conao3/clantic {:local/root \"$jar_path\"}}}" \
+              -M -e "(require '\''conao3.clantic '\''conao3.clantic.typing) (assert (= {:a 1} (conao3.clantic/validate {:a conao3.clantic.typing/int} {:a \"1\"})))"
+          '
