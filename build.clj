@@ -58,7 +58,7 @@
 (def ^:private version-sites
   "Files holding the version, with a pattern whose group 2 is the version and expected match count."
   [["deps.edn" #"(:version \")([0-9]+\.[0-9]+\.[0-9]+)(\")" 1]
-   ["README.md" #"(io\.github\.conao3/clantic \{:mvn/version \")([0-9]+\.[0-9]+\.[0-9]+)(\"\})" 1]])
+   ["README.md" #"(io\.github\.conao3/clantic \{:mvn/version \")([0-9]+\.[0-9]+\.[0-9]+)(\"\})" 2]])
 
 (defn- parse-bump-part
   [part]

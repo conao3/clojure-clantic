@@ -266,8 +266,10 @@
 (m/=> coerce-to-type [:=> [:cat :keyword :any] :any])
 
 (defn ->malli
-  "Convert a clantic schema into a standard Malli schema.
-  Pass {:closed true} to emit closed map schemas."
+  "Convert a Clantic schema into a standard Malli schema.
+  Pass {:closed true} to emit closed map schemas.
+  Defaulted map fields are emitted with {:optional true} to match accepted input
+  keys; use compile-decoder with output-schema for the post-decode output contract."
   ([schema]
    (convert-schema schema {}))
   ([schema opts]
@@ -574,7 +576,11 @@
 
 (defn validate
   "Coerce value with a Clantic map schema (optionally wrapped in validators).
-  Return the cleaned map or throw with humanized errors in ex-data.
+  Return the cleaned map or throw ExceptionInfo (\"Validation failed\") with
+  humanized :errors in ex-data.
+  Note that ex-data also retains the raw unstripped :value and :schema; expose
+  only :errors in external responses or logs, or use compile-decoder and
+  decode-result when error data must never retain input values.
   Pass {:transformer t} to decode Malli leaves before built-in coercion."
   ([schema value] (validate schema value {}))
   ([schema value opts]
@@ -611,7 +617,8 @@
 
 (defn decode-result
   "Coerce and validate input using a compiled decoder. Returns {:ok value} or
-  {:error [{:path [...] :code keyword} ...]}."
+  {:error [{:path [...] :code keyword} ...]} without retaining input values.
+  Issue indices for :map-of and :set follow input iteration order."
   [^CompiledDecoder decoder value]
   (let [{:keys [issues value]} ((.-decode decoder) value [])]
     (if (seq issues)
