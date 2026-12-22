@@ -131,7 +131,7 @@
                 :else v)
       :uuid (cond
               (uuid? v) v
-              (string? v) (parse-uuid v)
+              (string? v) (or (parse-uuid v) v)
               :else v)
       :local-date (cond
                     (instance? java.time.LocalDate v) v
@@ -192,10 +192,65 @@
   ([value path code]
    {:value value :issues [{:path path :code code}]})
   ([value path code errors]
-   (assoc (failure value path code) :errors errors)))
+   (assoc (failure value path code) :errors (vec errors))))
 (m/=> failure [:function
                [:=> [:cat :any [:vector :any] :keyword] :map]
                [:=> [:cat :any [:vector :any] :keyword [:sequential :map]] :map]])
+
+(defn- normalize-humanize-value [v]
+  (cond
+    (map? v) (into {} (map (fn [[k val]] [(normalize-humanize-value k) (normalize-humanize-value val)])) v)
+    (set? v) (into #{} (map normalize-humanize-value) v)
+    (vector? v) (mapv normalize-humanize-value v)
+    :else v))
+(m/=> normalize-humanize-value [:=> [:cat :any] :any])
+
+(defn- merge-failure-values [v1 v2]
+  (cond
+    (nil? v1) v2
+    (nil? v2) v1
+    (and (map? v1) (map? v2)) (merge-with merge-failure-values (into {} v1) v2)
+    (and (vector? v1) (vector? v2))
+    (let [n (max (count v1) (count v2))]
+      (mapv (fn [i]
+              (cond
+                (>= i (count v1)) (nth v2 i)
+                (>= i (count v2)) (nth v1 i)
+                :else (merge-failure-values (nth v1 i) (nth v2 i))))
+            (range n)))
+    (and (set? v1) (set? v2)) (into (into #{} v1) v2)
+    (and (not (vector? v1)) (vector? v2)) v2
+    (and (not (coll? v1)) (coll? v2)) v2
+    :else v1))
+(m/=> merge-failure-values [:=> [:cat :any :any] :any])
+
+(defn- sort-errors [errors]
+  ;; Deeper paths must be humanized before shallower container or collision errors.
+  (vec (sort-by (fn [error]
+                  [(if (= ::key-collision (:type error)) 1 0)
+                   (- (count (me/error-path error)))])
+                errors)))
+(m/=> sort-errors [:=> [:cat [:sequential :map]] [:vector :map]])
+
+(defn- collapse-key-errors [key-result error-key]
+  (if-let [errors (seq (:errors key-result))]
+    (if (some #(seq (me/error-path %)) errors)
+      (let [humanized (me/humanize (-> key-result
+                                       (update :value normalize-humanize-value)
+                                       (update :errors sort-errors)))
+            messages (if (and (sequential? humanized) (every? string? humanized))
+                       humanized
+                       [(str "invalid key: " (pr-str humanized))])]
+        (assoc key-result :errors
+               (mapv (fn [msg]
+                       {:in []
+                        :path []
+                        :value error-key
+                        :schema (m/schema [:any {:error/message msg}])})
+                     messages)))
+      key-result)
+    key-result))
+(m/=> collapse-key-errors [:=> [:cat :map :any] :map])
 
 (defn- structural-failure [value path code detailed?]
   (if detailed?
@@ -291,15 +346,22 @@
                     (let [entry-path (conj path index)
                           key-path (conj entry-path :key)
                           key-result (decode-key key key-path)
+                          key-failed? (boolean (seq (:issues key-result)))
                           decoded-key (:value key-result)
+                          error-key (if key-failed? key decoded-key)
+                          key-result (if detailed? (collapse-key-errors key-result error-key) key-result)
                           item-result (decode-value item (conj entry-path :value))
-                          collision? (and (not (:issues key-result)) (contains? (:seen result) decoded-key))]
+                          collision? (and (not key-failed?) (contains? (:seen result) decoded-key))]
                       (cond-> (-> result
-                                  (merge-errors (prefix-errors key-result decoded-key))
-                                  (merge-errors (prefix-errors item-result decoded-key)))
+                                  (merge-errors (prefix-errors key-result error-key))
+                                  (merge-errors (prefix-errors item-result error-key)))
                         collision? (merge-errors (structural-failure value key-path :key-collision detailed?))
-                        (not collision?) (update :value assoc decoded-key (:value item-result))
-                        (not (:issues key-result)) (update :seen conj decoded-key))))
+                        (not collision?) (update :value
+                                                 (fn [m]
+                                                   (if (contains? m error-key)
+                                                     (update m error-key merge-failure-values (:value item-result))
+                                                     (assoc m error-key (:value item-result)))))
+                        (not key-failed?) (update :seen conj decoded-key))))
                   {:value {} :seen #{}}
                   (map-indexed vector value))
           (dissoc :seen))
@@ -314,7 +376,10 @@
                       failed nil]
                  (let [result ((:decode branch) value path)]
                    (if (:issues result)
-                     (let [failed (if failed (merge-errors failed result) result)]
+                     (let [failed (if failed
+                                    (-> (merge-errors failed result)
+                                        (update :value merge-failure-values (:value result)))
+                                    result)]
                        (if (seq remaining) (recur remaining failed) failed))
                      result))))}))
 (m/=> compile-union-node [:=> [:cat [:sequential :any] :map] :map])
@@ -392,10 +457,11 @@
          _ (m/schema form)
          result (decode value [])]
      (if (:issues result)
-       (let [result (update result :errors
-                            ;; Attach map-level collisions after the entry errors, if any.
-                            #(sort-by (fn [error] (if (= ::key-collision (:type error)) 1 0)) %))]
-         (throw (ex-info "Validation failed" {:errors (me/humanize result)
+       (let [humanized (-> result
+                           (update :value normalize-humanize-value)
+                           (update :errors sort-errors)
+                           me/humanize)]
+         (throw (ex-info "Validation failed" {:errors humanized
                                               :value value
                                               :schema schema})))
        (:value result)))))

@@ -993,3 +993,49 @@
           decoder (c/compile-decoder {:attrs {:count :int}} {:transformer transformer})]
       (t/is (= {:error [{:path [:attrs :count] :code :decoder-exception}]}
                (c/decode-result decoder {:attrs {:count 2}}))))))
+
+(defn- validation-errors [schema value]
+  (try
+    (c/validate schema value)
+    ::no-error
+    (catch clojure.lang.ExceptionInfo e
+      (t/is (= "Validation failed" (ex-message e)))
+      (:errors (ex-data e)))))
+
+(t/deftest union-error-humanization-test
+  (t/is (= {:v {:a ["should be a string"] :malli/error ["should be an integer"]}}
+           (validation-errors {:v [:or :int {:a :string}]} {:v {:a 123}})))
+  (t/is (= {:v {:a ["should be a string"] :malli/error ["invalid type"]}}
+           (validation-errors {:v [:or [:int] {:a :string}]} {:v {:a 123}})))
+  (t/is (= {:v [["should be an integer"]]}
+           (validation-errors {:v [:or :int [:int]]} {:v ["bad"]})))
+  (t/is (= {:v [nil nil ["should be an integer"]]}
+           (validation-errors {:v [:or :int [:int]]} {:v [1 2 "bad"]})))
+  (t/is (= {:v [nil nil ["should be an integer"]]}
+           (validation-errors {:v [:or {:a :string} [:int]]} {:v [1 2 "bad"]})))
+  (t/is (= {:v {:x ["missing required key"] :items [nil ["should be an integer"]]}}
+           (validation-errors {:v [:or {:x :int} {:items [:int]}]} {:v {:items [1 "bad"]}})))
+  (t/is (= {:v {"a" ["should be an integer"] :malli/error ["should be an integer"]}}
+           (validation-errors {:v [:or :int [:map-of :string :int]]} {:v (sorted-map "a" "bad")}))))
+
+(t/deftest map-of-key-error-isolation-test
+  (let [schema {:m [:map-of {:id :int} [:string]]}
+        input {:m {{:id "bad"} ["a" "b"]}}]
+    (t/is (= {:m {{:id "bad"} ["invalid key: {:id [\"should be an integer\"]}"]}}
+             (validation-errors schema input)))
+    (t/is (= {:error [{:path [:m 0 :key :id] :code :invalid-value}]}
+             (c/decode-result (c/compile-decoder schema) input))))
+  (t/is (= {:m {{:id "bad"} {:id ["should be a string"]
+                             :malli/error ["invalid key: {:id [\"should be an integer\"]}"]}}}
+           (validation-errors {:m [:map-of {:id :int} {:id :string}]}
+                              {:m {{:id "bad"} {:id 123}}})))
+  (t/is (= {:m {"1" [nil nil ["should be an integer"]]
+                1 ["should be at least 10"]}}
+           (validation-errors {:m [:map-of [:int {:min 10}] [:int]]}
+                              {:m (array-map "1" [1 2 "bad"] 1 [1])}))))
+
+(t/deftest uuid-coercion-fallback-test
+  (t/is (= {:m {"bad-uuid" ["should be a uuid" "should be an integer"]}}
+           (validation-errors {:m [:map-of :uuid :int]} {:m {"bad-uuid" "bad-int"}})))
+  (t/is (= {:s #{["should be a uuid"]}}
+           (validation-errors {:s [:set :uuid]} {:s #{"bad-1" "bad-2"}}))))
