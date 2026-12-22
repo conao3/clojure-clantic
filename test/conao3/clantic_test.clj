@@ -8,6 +8,14 @@
    [malli.json-schema :as mj]
    [malli.transform :as mt]))
 
+(defn- errors-of [schema value]
+  (try
+    (c/validate schema value)
+    ::no-error
+    (catch clojure.lang.ExceptionInfo e
+      (t/is (= "Validation failed" (ex-message e)))
+      (:errors (ex-data e)))))
+
 (t/deftest compiled-decoder-contract-test
   (let [expansions (atom 0)
         decoder (c/compile-decoder
@@ -132,7 +140,7 @@
     (t/is (m/validate (c/output-schema decoder) (:ok result))))
 
   (t/testing "schema errors surface during compilation"
-    (t/is (thrown? clojure.lang.ExceptionInfo
+    (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"invalid-schema"
             (c/compile-decoder {:unknown :invalid-schema-type})))))
 
 (t/deftest validate-test
@@ -142,17 +150,14 @@
                          {:name "Alice" :age 30}))))
 
   (t/testing "throws for invalid data"
-    (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Validation failed"
-            (c/validate {:name :string :age :int}
+    (t/is (= {:age ["should be an integer"]}
+             (errors-of {:name :string :age :int}
                         {:name "Alice" :age "not-a-number"}))))
 
   (t/testing "missing keys"
-    (let [ex (try
-               (c/validate {:name :string :age :int}
-                           {:name "Alice"})
-               (catch Exception e e))]
-      (t/is (= {:age ["missing required key"]}
-               (:errors (ex-data ex))))))
+    (t/is (= {:age ["missing required key"]}
+             (errors-of {:name :string :age :int}
+                        {:name "Alice"}))))
 
   (t/testing "more keys"
     (t/is (= {:a 42}
@@ -161,49 +166,51 @@
 (t/deftest model-validate-types-test
   (t/testing ":string"
     (t/is (= {:v "hello"} (c/validate {:v :string} {:v "hello"})))
-    (t/is (thrown? clojure.lang.ExceptionInfo
-            (c/validate {:v :string} {:v 123}))))
+    (t/is (= {:v ["should be a string"]}
+             (errors-of {:v :string} {:v 123}))))
 
   (t/testing ":int"
     (t/is (= {:v 42} (c/validate {:v :int} {:v 42})))
     (t/is (= {:v 42} (c/validate {:v :int} {:v "42"})))
-    (t/is (thrown? clojure.lang.ExceptionInfo
-            (c/validate {:v :int} {:v "not-a-number"}))))
+    (t/is (= {:v ["should be an integer"]}
+             (errors-of {:v :int} {:v "not-a-number"}))))
 
   (t/testing ":double"
     (t/is (= {:v 3.14} (c/validate {:v :double} {:v 3.14})))
     (t/is (= {:v 3.14} (c/validate {:v :double} {:v "3.14"})))
-    (t/is (thrown? clojure.lang.ExceptionInfo
-            (c/validate {:v :double} {:v "not-a-number"}))))
+    (t/is (= {:v ["should be a double"]}
+             (errors-of {:v :double} {:v "not-a-number"}))))
 
   (t/testing ":boolean"
     (t/is (= {:v true} (c/validate {:v :boolean} {:v true})))
     (t/is (= {:v false} (c/validate {:v :boolean} {:v false})))
     (t/is (= {:v true} (c/validate {:v :boolean} {:v "true"})))
-    (t/is (thrown? clojure.lang.ExceptionInfo
-            (c/validate {:v :boolean} {:v "yes"}))))
+    (t/is (= {:v ["should be a boolean"]}
+             (errors-of {:v :boolean} {:v "yes"}))))
 
   (t/testing ":keyword"
     (t/is (= {:v :foo} (c/validate {:v :keyword} {:v :foo})))
     (t/is (= {:v :foo} (c/validate {:v :keyword} {:v "foo"})))
-    (t/is (thrown? clojure.lang.ExceptionInfo
-            (c/validate {:v :keyword} {:v nil}))))
+    (t/is (= {:v ["should be a keyword"]}
+             (errors-of {:v :keyword} {:v nil}))))
 
   (t/testing ":symbol"
     (t/is (= {:v 'foo} (c/validate {:v :symbol} {:v 'foo})))
-    (t/is (= {:v 'foo} (c/validate {:v :symbol} {:v "foo"}))))
+    (t/is (= {:v 'foo} (c/validate {:v :symbol} {:v "foo"})))
+    (t/is (= {:v ["should be a symbol"]}
+             (errors-of {:v :symbol} {:v nil}))))
 
   (t/testing ":uuid"
     (let [uuid (random-uuid)]
       (t/is (= {:v uuid} (c/validate {:v :uuid} {:v uuid})))
       (t/is (= {:v uuid} (c/validate {:v :uuid} {:v (str uuid)}))))
-    (t/is (thrown? clojure.lang.ExceptionInfo
-            (c/validate {:v :uuid} {:v "not-a-uuid"}))))
+    (t/is (= {:v ["should be a uuid"]}
+             (errors-of {:v :uuid} {:v "not-a-uuid"}))))
 
   (t/testing ":nil"
     (t/is (= {:v nil} (c/validate {:v :nil} {:v nil})))
-    (t/is (thrown? clojure.lang.ExceptionInfo
-            (c/validate {:v :nil} {:v "nil"})))))
+    (t/is (= {:v ["should be nil"]}
+             (errors-of {:v :nil} {:v "nil"})))))
 
 (t/deftest validate-nested-test
   (t/testing "nested map"
@@ -238,8 +245,8 @@
                          {:ids []}))))
 
   (t/testing "vector validation error"
-    (t/is (thrown? clojure.lang.ExceptionInfo
-            (c/validate {:ids [:int]}
+    (t/is (= {:ids [nil ["should be an integer"]]}
+             (errors-of {:ids [:int]}
                         {:ids [1 "two" 3]}))))
 
   (t/testing "vector of maps"
@@ -390,8 +397,8 @@
                            {:id (str uuid)})))))
 
   (t/testing "coerce invalid string to int throws"
-    (t/is (thrown? clojure.lang.ExceptionInfo
-            (c/validate {:age :int}
+    (t/is (= {:age ["should be an integer"]}
+             (errors-of {:age :int}
                         {:age "not-a-number"}))))
 
   (t/testing "coerce with optional"
@@ -431,8 +438,8 @@
                          {:v "42"}))))
 
   (t/testing "union validation error"
-    (t/is (thrown? clojure.lang.ExceptionInfo
-            (c/validate {:v [:or :string :int]}
+    (t/is (= {:v ["should be a string" "should be an integer"]}
+             (errors-of {:v [:or :string :int]}
                         {:v :keyword}))))
 
   (t/testing "union with nil"
@@ -462,8 +469,8 @@
                          {:status "pending"}))))
 
   (t/testing "enum validation error"
-    (t/is (thrown? clojure.lang.ExceptionInfo
-            (c/validate {:status [:enum "active" "inactive"]}
+    (t/is (= {:status ["should be either \"active\" or \"inactive\""]}
+             (errors-of {:status [:enum "active" "inactive"]}
                         {:status "unknown"}))))
 
   (t/testing "enum with keywords"
@@ -551,10 +558,15 @@
                (c/validate {:odt :offset-date-time}
                            {:odt odt-str})))))
 
-  (t/testing ":local-date validation error"
-    (t/is (thrown? clojure.lang.ExceptionInfo
-            (c/validate {:d :local-date}
-                        {:d "not-a-date"})))))
+  (t/testing "datetime validation errors"
+    (t/is (= {:d ["should be a LocalDate"]}
+             (errors-of {:d :local-date} {:d "not-a-date"})))
+    (t/is (= {:t ["should be a LocalTime"]}
+             (errors-of {:t :local-time} {:t "not-a-time"})))
+    (t/is (= {:dt ["should be a LocalDateTime"]}
+             (errors-of {:dt :local-date-time} {:dt "not-a-datetime"})))
+    (t/is (= {:odt ["should be an OffsetDateTime"]}
+             (errors-of {:odt :offset-date-time} {:odt "not-an-offset-datetime"})))))
 
 (t/deftest validate-map-of-test
   (t/testing "map-of keyword to string"
@@ -583,13 +595,13 @@
                          {:data {"string-key" "value"}}))))
 
   (t/testing "map-of validation error on key"
-    (t/is (thrown? clojure.lang.ExceptionInfo
-            (c/validate {:data [:map-of :keyword :string]}
+    (t/is (= {:data {123 ["should be a keyword"]}}
+             (errors-of {:data [:map-of :keyword :string]}
                         {:data {123 "value"}}))))
 
   (t/testing "map-of validation error on value"
-    (t/is (thrown? clojure.lang.ExceptionInfo
-            (c/validate {:data [:map-of :keyword :int]}
+    (t/is (= {:data {:a ["should be an integer"]}}
+             (errors-of {:data [:map-of :keyword :int]}
                         {:data {:a "not-a-number"}}))))
 
   (t/testing "map-of in optional"
@@ -624,8 +636,8 @@
                          {:ids #{}}))))
 
   (t/testing "set validation error"
-    (t/is (thrown? clojure.lang.ExceptionInfo
-            (c/validate {:ids [:set :int]}
+    (t/is (= {:ids #{["should be an integer"]}}
+             (errors-of {:ids [:set :int]}
                         {:ids #{"not-a-number"}}))))
 
   (t/testing "set of keywords"
@@ -696,13 +708,6 @@
               [:user [:map {:closed true}
                       [:name :string]]]]
              (c/->malli {:user {:name :string}} {:closed true})))))
-
-(defn- errors-of [schema value]
-  (try
-    (c/validate schema value)
-    nil
-    (catch clojure.lang.ExceptionInfo e
-      (:errors (ex-data e)))))
 
 (t/deftest constrained-types-test
   (t/testing "constrained :int coerces and enforces bounds"
@@ -995,51 +1000,43 @@
       (t/is (= {:error [{:path [:attrs :count] :code :decoder-exception}]}
                (c/decode-result decoder {:attrs {:count 2}}))))))
 
-(defn- validation-errors [schema value]
-  (try
-    (c/validate schema value)
-    ::no-error
-    (catch clojure.lang.ExceptionInfo e
-      (t/is (= "Validation failed" (ex-message e)))
-      (:errors (ex-data e)))))
-
 (t/deftest union-error-humanization-test
   (t/is (= {:v {:a ["should be a string"] :malli/error ["should be an integer"]}}
-           (validation-errors {:v [:or :int {:a :string}]} {:v {:a 123}})))
+           (errors-of {:v [:or :int {:a :string}]} {:v {:a 123}})))
   (t/is (= {:v {:a ["should be a string"] :malli/error ["invalid type"]}}
-           (validation-errors {:v [:or [:int] {:a :string}]} {:v {:a 123}})))
+           (errors-of {:v [:or [:int] {:a :string}]} {:v {:a 123}})))
   (t/is (= {:v [["should be an integer"]]}
-           (validation-errors {:v [:or :int [:int]]} {:v ["bad"]})))
+           (errors-of {:v [:or :int [:int]]} {:v ["bad"]})))
   (t/is (= {:v [nil nil ["should be an integer"]]}
-           (validation-errors {:v [:or :int [:int]]} {:v [1 2 "bad"]})))
+           (errors-of {:v [:or :int [:int]]} {:v [1 2 "bad"]})))
   (t/is (= {:v [nil nil ["should be an integer"]]}
-           (validation-errors {:v [:or {:a :string} [:int]]} {:v [1 2 "bad"]})))
+           (errors-of {:v [:or {:a :string} [:int]]} {:v [1 2 "bad"]})))
   (t/is (= {:v {:x ["missing required key"] :items [nil ["should be an integer"]]}}
-           (validation-errors {:v [:or {:x :int} {:items [:int]}]} {:v {:items [1 "bad"]}})))
+           (errors-of {:v [:or {:x :int} {:items [:int]}]} {:v {:items [1 "bad"]}})))
   (t/is (= {:v {"a" ["should be an integer"] :malli/error ["should be an integer"]}}
-           (validation-errors {:v [:or :int [:map-of :string :int]]} {:v (sorted-map "a" "bad")}))))
+           (errors-of {:v [:or :int [:map-of :string :int]]} {:v (sorted-map "a" "bad")}))))
 
 (t/deftest map-of-key-error-isolation-test
   (let [schema {:m [:map-of {:id :int} [:string]]}
         input {:m {{:id "bad"} ["a" "b"]}}]
     (t/is (= {:m {{:id "bad"} ["invalid key: {:id [\"should be an integer\"]}"]}}
-             (validation-errors schema input)))
+             (errors-of schema input)))
     (t/is (= {:error [{:path [:m 0 :key :id] :code :invalid-value}]}
              (c/decode-result (c/compile-decoder schema) input))))
   (t/is (= {:m {{:id "bad"} {:id ["should be a string"]
                              :malli/error ["invalid key: {:id [\"should be an integer\"]}"]}}}
-           (validation-errors {:m [:map-of {:id :int} {:id :string}]}
-                              {:m {{:id "bad"} {:id 123}}})))
+           (errors-of {:m [:map-of {:id :int} {:id :string}]}
+                      {:m {{:id "bad"} {:id 123}}})))
   (t/is (= {:m {"1" [nil nil ["should be an integer"]]
                 1 ["should be at least 10"]}}
-           (validation-errors {:m [:map-of [:int {:min 10}] [:int]]}
-                              {:m (array-map "1" [1 2 "bad"] 1 [1])}))))
+           (errors-of {:m [:map-of [:int {:min 10}] [:int]]}
+                      {:m (array-map "1" [1 2 "bad"] 1 [1])}))))
 
 (t/deftest uuid-coercion-fallback-test
   (t/is (= {:m {"bad-uuid" ["should be a uuid" "should be an integer"]}}
-           (validation-errors {:m [:map-of :uuid :int]} {:m {"bad-uuid" "bad-int"}})))
+           (errors-of {:m [:map-of :uuid :int]} {:m {"bad-uuid" "bad-int"}})))
   (t/is (= {:s #{["should be a uuid"]}}
-           (validation-errors {:s [:set :uuid]} {:s #{"bad-1" "bad-2"}}))))
+           (errors-of {:s [:set :uuid]} {:s #{"bad-1" "bad-2"}}))))
 
 (t/deftest schema-resolution-and-predicate-test
   (t/testing "circular and excessively deep thunks fail fast with ex-info"
@@ -1098,8 +1095,10 @@
     (doseq [bad [[:or] [:enum] [:set] [:map-of] [:map-of :keyword]
                  [:optional] [:default] [:default :int] [:validate] [:validate :int]
                  [:re] [:and] [:fn]]]
-      (t/is (thrown? clojure.lang.ExceptionInfo (c/compile-decoder {:x bad})))
-      (t/is (thrown? clojure.lang.ExceptionInfo (c/->malli {:x bad}))))
+      (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid .* schema form"
+              (c/compile-decoder {:x bad})))
+      (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid .* schema form"
+              (c/->malli {:x bad}))))
     (t/is (= [:map [:m [:map]] [:t [:tuple]]]
              (c/->malli {:m [:map] :t [:tuple]})))
     (let [decoder (c/compile-decoder {:m [:map] :t [:tuple]})]
@@ -1128,7 +1127,7 @@
       (t/is (= {:age 0} (c/validate default-schema {})))
       (t/is (= {:ok {:age 0}} (c/decode-result default-decoder {})))
       (t/is (= {:age ["must be even"]}
-               (validation-errors {:age [:validate [:default :int 1] even? "must be even"]} {})))
+               (errors-of {:age [:validate [:default :int 1] even? "must be even"]} {})))
       (t/is (= {} (c/validate optional-schema {})))
       (t/is (= {:ok {}} (c/decode-result optional-decoder {})))
       (t/is (= {:age nil} (c/validate optional-schema {:age nil})))
@@ -1149,7 +1148,7 @@
       (t/is (= {:ok {:age 10 :name "Ada"}}
                (c/decode-result decoder {:age "10" :name "Ada"})))
       (t/is (= {:age ["should be at least 0"]}
-               (validation-errors schema {:age "-1" :name "Ada"})))
+               (errors-of schema {:age "-1" :name "Ada"})))
       (t/is (= [:map [:age [:int {:min 0 :max 120}]] [:name [:string {:min 1}]]]
                (c/->malli schema))))))
 
@@ -1162,7 +1161,7 @@
               :t ["should be a LocalTime"]
               :dt ["should be a LocalDateTime"]
               :odt ["should be an OffsetDateTime"]}
-             (validation-errors schema {:d "bad" :t "bad" :dt "bad" :odt "bad"})))
+             (errors-of schema {:d "bad" :t "bad" :dt "bad" :odt "bad"})))
     (t/is (= {:type "object"
               :properties {:d {:type "string" :format "date"}
                            :t {:type "string" :format "time"}

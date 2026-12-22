@@ -26,6 +26,12 @@
   (t/testing "uuid returns :uuid"
     (t/is (= :uuid (ct/uuid))))
 
+  (t/testing "datetime typing helpers return their keywords"
+    (t/is (= :local-date (ct/local-date)))
+    (t/is (= :local-time (ct/local-time)))
+    (t/is (= :local-date-time (ct/local-date-time)))
+    (t/is (= :offset-date-time (ct/offset-date-time))))
+
   (t/testing "nil can be used directly"
     (t/is (= {:v nil}
              (c/validate {:v nil} {:v nil})))))
@@ -107,7 +113,24 @@
   (t/testing "schema with set-of"
     (t/is (= {:ids #{1 2 3}}
              (c/validate {:ids (ct/set-of ct/int)}
-                         {:ids #{1 2 3}})))))
+                         {:ids #{1 2 3}}))))
+
+  (t/testing "schema with datetime typing helpers"
+    (let [schema {:d ct/local-date
+                  :t ct/local-time
+                  :dt ct/local-date-time
+                  :odt ct/offset-date-time}
+          raw {:d "2026-01-15"
+               :t "10:30:00"
+               :dt "2026-01-15T10:30:00"
+               :odt "2026-01-15T10:30:00+09:00"}
+          expected {:d (java.time.LocalDate/parse "2026-01-15")
+                    :t (java.time.LocalTime/parse "10:30:00")
+                    :dt (java.time.LocalDateTime/parse "2026-01-15T10:30:00")
+                    :odt (java.time.OffsetDateTime/parse "2026-01-15T10:30:00+09:00")}
+          decoder (c/compile-decoder schema)]
+      (t/is (= expected (c/validate schema raw)))
+      (t/is (= {:ok expected} (c/decode-result decoder raw))))))
 
 (t/deftest constrained-typing-test
   (t/testing "0-arity stays backwards compatible"
