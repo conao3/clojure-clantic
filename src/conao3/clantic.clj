@@ -41,13 +41,6 @@
 (def ^:private constrainable-types
   #{:string :int :double :boolean :keyword :symbol :uuid})
 
-(defn- constrained-schema? [v]
-  (and (vector? v)
-       (= 2 (count v))
-       (contains? constrainable-types (first v))
-       (map? (second v))))
-(m/=> constrained-schema? [:=> [:cat :any] :boolean])
-
 (defn- validate-schema? [v]
   (and (vector? v)
        (contains? #{3 4} (count v))
@@ -124,6 +117,32 @@
       (f resolved))))
 (m/=> with-resolved-schema [:=> [:cat :any ifn?] :any])
 
+(defn- resolve-primitive-tag [x]
+  (if (and (fn? x) (not (malli-predicate? x)))
+    (with-resolved-schema x identity)
+    x))
+(m/=> resolve-primitive-tag [:=> [:cat :any] :any])
+
+(defn- constrained-schema? [v]
+  (and (vector? v)
+       (= 2 (count v))
+       (map? (second v))
+       (contains? constrainable-types (resolve-primitive-tag (first v)))))
+(m/=> constrained-schema? [:=> [:cat :any] :boolean])
+
+(defn- extract-field-presence [schema]
+  (with-resolved-schema schema
+    (fn [s]
+      (validate-reserved-form! s)
+      (cond
+        (validate-schema? s) (do
+                               (validate-validator-args! s)
+                               (extract-field-presence (second s)))
+        (optional-schema? s) {:optional? true :default? false :default nil}
+        (default-schema? s) {:optional? false :default? true :default (nth s 2)}
+        :else {:optional? false :default? false :default nil}))))
+(m/=> extract-field-presence [:=> [:cat :any] :map])
+
 (declare schema->malli)
 
 (defn- convert-schema
@@ -149,12 +168,29 @@
                             v)
          (map-of-schema? v) [:map-of (convert-schema (nth v 1) opts) (convert-schema (nth v 2) opts)]
          (set-schema? v) [:set (convert-schema (second v) opts)]
+         (constrained-schema? v) [(resolve-primitive-tag (first v)) (second v)]
          (vector-schema? v) [:vector (convert-schema (first v) opts)]
          (map? v) (schema->malli v opts)
-         (= :local-date v) [:fn #(instance? java.time.LocalDate %)]
-         (= :local-time v) [:fn #(instance? java.time.LocalTime %)]
-         (= :local-date-time v) [:fn #(instance? java.time.LocalDateTime %)]
-         (= :offset-date-time v) [:fn #(instance? java.time.OffsetDateTime %)]
+         (= :local-date v)
+         [:fn {:error/message "should be a LocalDate"
+               :json-schema {:type "string" :format "date"}}
+          #(instance? java.time.LocalDate %)]
+
+         (= :local-time v)
+         [:fn {:error/message "should be a LocalTime"
+               :json-schema {:type "string" :format "time"}}
+          #(instance? java.time.LocalTime %)]
+
+         (= :local-date-time v)
+         [:fn {:error/message "should be a LocalDateTime"
+               :json-schema {:type "string" :format "date-time"}}
+          #(instance? java.time.LocalDateTime %)]
+
+         (= :offset-date-time v)
+         [:fn {:error/message "should be an OffsetDateTime"
+               :json-schema {:type "string" :format "date-time"}}
+          #(instance? java.time.OffsetDateTime %)]
+
          :else v)))))
 (m/=> convert-schema [:function
                       [:=> [:cat :any] :any]
@@ -168,9 +204,10 @@
           (map (fn [[k v]]
                  (with-resolved-schema v
                    (fn [v]
-                     (if (or (optional-schema? v) (default-schema? v))
-                       [k {:optional true} (convert-schema v opts)]
-                       [k (convert-schema v opts)])))))
+                     (let [{:keys [optional? default?]} (extract-field-presence v)]
+                       (if (or optional? default?)
+                         [k {:optional true} (convert-schema v opts)]
+                         [k (convert-schema v opts)]))))))
           (into header)))))
 (m/=> schema->malli [:function
                      [:=> [:cat :map] [:vector :any]]
@@ -232,22 +269,27 @@
   "Convert a clantic schema into a standard Malli schema.
   Pass {:closed true} to emit closed map schemas."
   ([schema]
-   (convert-schema schema nil))
+   (convert-schema schema {}))
   ([schema opts]
-   (convert-schema schema opts)))
+   (convert-schema schema (or opts {}))))
 (m/=> ->malli [:function
                [:=> [:cat :any] :any]
-               [:=> [:cat :any :map] :any]])
+               [:=> [:cat :any [:maybe :map]] :any]])
 
 (def ^:private Model
   [:schema {:registry {::model [:or
                                 :map
                                 [:and
                                  [:vector :any]
-                                 [:cat [:= :validate] [:schema [:ref ::model]] [:fn ifn?] [:? :string]]]]}}
+                                 [:cat
+                                  [:= :validate]
+                                  [:schema [:ref ::model]]
+                                  [:fn ifn?]
+                                  [:? [:maybe :string]]]]]}}
    ::model])
 
-(deftype ^:private CompiledDecoder [decode form])
+;; Opaque runtime decoder representation returned by compile-decoder.
+(deftype CompiledDecoder [decode form])
 
 (def ^:private Decoder [:fn #(instance? CompiledDecoder %)])
 (def ^:private Issue [:map {:closed true} [:path [:vector :any]] [:code :keyword]])
@@ -364,11 +406,12 @@
         fields (mapv (fn [[key schema]]
                        (with-resolved-schema schema
                          (fn [schema]
-                           (assoc (compile-node schema opts)
-                                  :key key
-                                  :optional? (optional-schema? schema)
-                                  :default? (default-schema? schema)
-                                  :default (when (default-schema? schema) (nth schema 2))))))
+                           (let [{:keys [optional? default? default]} (extract-field-presence schema)]
+                             (assoc (compile-node schema opts)
+                                    :key key
+                                    :optional? optional?
+                                    :default? default?
+                                    :default default)))))
                      schema)]
     {:form (into [:map {:closed true}]
                  (map (fn [{:keys [key optional? form]}]
@@ -485,7 +528,7 @@
         explain (when detailed? (m/explainer malli-schema))
         valid? (when-not detailed? (m/validator malli-schema))
         transform (when-let [transformer (:transformer opts)] (m/decoder malli-schema transformer))
-        target (if (constrained-schema? schema) (first schema) schema)]
+        target (if (constrained-schema? form) (first form) schema)]
     {:form form
      :decode (fn [value path]
                (let [transformed (if transform (transform value) value)
@@ -535,7 +578,8 @@
   Pass {:transformer t} to decode Malli leaves before built-in coercion."
   ([schema value] (validate schema value {}))
   ([schema value opts]
-   (let [{:keys [decode form]} (compile-node schema (assoc opts ::detailed? true))
+   (let [opts (or opts {})
+         {:keys [decode form]} (compile-node schema (assoc opts ::detailed? true))
          _ (m/schema form)
          result (decode value [])]
      (if (:issues result)
@@ -549,19 +593,21 @@
        (:value result)))))
 (m/=> validate [:function
                 [:=> [:cat Model :any] :map]
-                [:=> [:cat Model :any :map] :map]])
+                [:=> [:cat Model :any [:maybe :map]] :map]])
 
 (defn compile-decoder
   "Compile a Clantic schema once for reuse with decode-result and output-schema.
+  Returns an opaque CompiledDecoder value.
   Pass {:transformer t} to decode Malli leaves before built-in coercion.
   Schema compilation errors are raised here."
   ([schema] (compile-decoder schema {}))
   ([schema opts]
-   (let [{:keys [decode form]} (compile-node schema (dissoc opts ::detailed?))]
+   (let [opts (or opts {})
+         {:keys [decode form]} (compile-node schema (dissoc opts ::detailed?))]
      (CompiledDecoder. decode (m/form (m/schema form))))))
 (m/=> compile-decoder [:function
                        [:=> [:cat :any] Decoder]
-                       [:=> [:cat :any :map] Decoder]])
+                       [:=> [:cat :any [:maybe :map]] Decoder]])
 
 (defn decode-result
   "Coerce and validate input using a compiled decoder. Returns {:ok value} or

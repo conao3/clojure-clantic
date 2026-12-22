@@ -5,6 +5,7 @@
    [conao3.clantic :as c]
    [conao3.clantic.typing :as ct]
    [malli.core :as m]
+   [malli.json-schema :as mj]
    [malli.transform :as mt]))
 
 (t/deftest compiled-decoder-contract-test
@@ -1117,3 +1118,62 @@
                   (finally
                     (Thread/interrupted)))]
     (t/is (= {:thrown? true :interrupted? true} outcome))))
+
+(t/deftest composite-presence-and-constrained-fn-test
+  (t/testing "outer :validate preserves :default and :optional field presence"
+    (let [default-schema {:age [:validate [:default :int 0] even? "must be even"]}
+          default-decoder (c/compile-decoder default-schema)
+          optional-schema {:age [:validate [:optional :int] #(or (nil? %) (even? %)) "must be even"]}
+          optional-decoder (c/compile-decoder optional-schema)]
+      (t/is (= {:age 0} (c/validate default-schema {})))
+      (t/is (= {:ok {:age 0}} (c/decode-result default-decoder {})))
+      (t/is (= {:age ["must be even"]}
+               (validation-errors {:age [:validate [:default :int 1] even? "must be even"]} {})))
+      (t/is (= {} (c/validate optional-schema {})))
+      (t/is (= {:ok {}} (c/decode-result optional-decoder {})))
+      (t/is (= {:age nil} (c/validate optional-schema {:age nil})))
+      (t/is (= {:age 4} (c/validate optional-schema {:age "4"})))
+      (t/is (= [:map {:closed true} [:age :int]]
+               (c/output-schema default-decoder)))
+      (t/is (= [:map {:closed true} [:age {:optional true} [:maybe :int]]]
+               (c/output-schema optional-decoder)))
+      (t/is (m/validate (c/->malli default-schema) {}))
+      (t/is (m/validate (c/->malli optional-schema) {}))))
+
+  (t/testing "constrained schema resolves 0-arity typing functions in position 0"
+    (let [schema {:age [ct/int {:min 0 :max 120}]
+                  :name [ct/str {:min 1}]}
+          decoder (c/compile-decoder schema)]
+      (t/is (= {:age 10 :name "Ada"}
+               (c/validate schema {:age "10" :name "Ada"})))
+      (t/is (= {:ok {:age 10 :name "Ada"}}
+               (c/decode-result decoder {:age "10" :name "Ada"})))
+      (t/is (= {:age ["should be at least 0"]}
+               (validation-errors schema {:age "-1" :name "Ada"})))
+      (t/is (= [:map [:age [:int {:min 0 :max 120}]] [:name [:string {:min 1}]]]
+               (c/->malli schema))))))
+
+(t/deftest datetime-diagnostics-and-json-schema-test
+  (let [schema {:d :local-date
+                :t :local-time
+                :dt :local-date-time
+                :odt :offset-date-time}]
+    (t/is (= {:d ["should be a LocalDate"]
+              :t ["should be a LocalTime"]
+              :dt ["should be a LocalDateTime"]
+              :odt ["should be an OffsetDateTime"]}
+             (validation-errors schema {:d "bad" :t "bad" :dt "bad" :odt "bad"})))
+    (t/is (= {:type "object"
+              :properties {:d {:type "string" :format "date"}
+                           :t {:type "string" :format "time"}
+                           :dt {:type "string" :format "date-time"}
+                           :odt {:type "string" :format "date-time"}}
+              :required [:d :t :dt :odt]}
+             (mj/transform (c/->malli schema))))))
+
+(t/deftest nil-opts-and-validator-contract-test
+  (let [decoder (c/compile-decoder {:a :int} nil)]
+    (t/is (= {:ok {:a 1}} (c/decode-result decoder {:a "1"}))))
+  (t/is (= [:map [:a :int]] (c/->malli {:a :int} nil)))
+  (t/is (= {:a 1} (c/validate {:a :int} {:a "1"} nil)))
+  (t/is (= {:a 1} (c/validate [:validate {:a :int} map? nil] {:a "1"}))))
