@@ -113,12 +113,25 @@
   (t/testing "0-arity stays backwards compatible"
     (t/is (= :string (ct/str)))
     (t/is (= :int (ct/int)))
-    (t/is (= :double (ct/double))))
+    (t/is (= :double (ct/double)))
+    (t/is (= :boolean (ct/bool)))
+    (t/is (= :keyword (ct/keyword)))
+    (t/is (= :symbol (ct/symbol)))
+    (t/is (= :uuid (ct/uuid))))
 
-  (t/testing "1-arity returns constrained schema"
+  (t/testing "1-arity returns constrained schema for all constrainable types"
     (t/is (= [:string {:min 1 :max 100}] (ct/str {:min 1 :max 100})))
     (t/is (= [:int {:min 0 :max 120}] (ct/int {:min 0 :max 120})))
-    (t/is (= [:double {:min 0.0 :max 1.0}] (ct/double {:min 0.0 :max 1.0}))))
+    (t/is (= [:double {:min 0.0 :max 1.0}] (ct/double {:min 0.0 :max 1.0})))
+    (t/is (= [:boolean {:description "flag"}] (ct/bool {:description "flag"})))
+    (t/is (= [:keyword {:description "role"}] (ct/keyword {:description "role"})))
+    (t/is (= [:symbol {:description "sym"}] (ct/symbol {:description "sym"})))
+    (t/is (= [:uuid {:description "id"}] (ct/uuid {:description "id"}))))
+
+  (t/testing "all public typing vars have docstrings"
+    (doseq [[sym v] (ns-publics 'conao3.clantic.typing)]
+      (t/is (string? (:doc (meta v))) (str "missing docstring on " sym))
+      (t/is (seq (:doc (meta v))) (str "empty docstring on " sym))))
 
   (t/testing "re returns regex schema"
     (let [pattern #"^[a-z]+$"]
@@ -133,15 +146,22 @@
     (let [user-range (ct/validate {:min ct/int :max (ct/default ct/int 10)}
                                   #(<= (:min %) (:max %))
                                   "min must be <= max")
+          uid (random-uuid)
           schema {:name (ct/str {:min 1})
                   :age (ct/int {:min 0 :max 120})
                   :ratio (ct/double {:min 0.0 :max 1.0})
+                  :active (ct/bool {:description "active"})
+                  :role (ct/keyword {:description "role"})
+                  :sym (ct/symbol {:description "sym"})
+                  :id (ct/uuid {:description "id"})
                   :slug (ct/re #"^[a-z]+$")
                   :even (ct/validate ct/int even? "must be even")
                   :range user-range}]
-      (t/is (= {:name "Alice" :age 30 :ratio 0.5 :slug "abc" :even 2 :range {:min 3 :max 10}}
-               (c/validate schema {:name "Alice" :age "30" :ratio "0.5" :slug "abc"
-                                   :even "2" :range {:min "3"}})))
+      (t/is (= {:name "Alice" :age 30 :ratio 0.5 :active true :role :admin :sym 'ok :id uid
+                :slug "abc" :even 2 :range {:min 3 :max 10}}
+               (c/validate schema {:name "Alice" :age "30" :ratio "0.5"
+                                   :active "true" :role "admin" :sym "ok" :id (str uid)
+                                   :slug "abc" :even "2" :range {:min "3"}})))
       (t/is (= ["min must be <= max"]
                (try (c/validate user-range {:min 11})
                     (catch clojure.lang.ExceptionInfo e (:errors (ex-data e)))))))))
