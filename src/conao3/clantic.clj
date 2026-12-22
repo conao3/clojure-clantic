@@ -5,8 +5,13 @@
 
 (set! *warn-on-reflection* true)
 
+(def ^:private reserved-vector-tags
+  #{:optional :default :or :enum :set :map-of :validate :map :tuple :re :and :fn})
+
 (defn- vector-schema? [v]
-  (and (vector? v) (= 1 (count v)) (not= :optional (first v))))
+  (and (vector? v)
+       (= 1 (count v))
+       (not (contains? reserved-vector-tags (first v)))))
 (m/=> vector-schema? [:=> [:cat :any] :boolean])
 
 (defn- optional-schema? [v]
@@ -49,39 +54,108 @@
        (= :validate (first v))))
 (m/=> validate-schema? [:=> [:cat :any] :boolean])
 
-(defn- resolve-schema [schema]
-  (if (fn? schema) (recur (schema)) schema))
-(m/=> resolve-schema [:=> [:cat :any] :any])
+(defn- validate-reserved-form! [v]
+  (when (and (vector? v) (seq v))
+    (let [tag (first v)
+          n (count v)
+          invalid? (case tag
+                     :optional (not= n 2)
+                     :default (not= n 3)
+                     :validate (not (contains? #{3 4} n))
+                     :or (< n 2)
+                     :enum (< n 2)
+                     :set (not (or (= n 2) (and (= n 3) (map? (second v)))))
+                     :map-of (not (or (= n 3) (and (= n 4) (map? (second v)))))
+                     (:re :and :fn) (< n 2)
+                     false)]
+      (when invalid?
+        (throw (ex-info (str "Invalid " tag " schema form") {:schema v}))))))
+(m/=> validate-reserved-form! [:=> [:cat :any] :nil])
+
+(defn- validate-validator-args! [[_ _ pred error-message :as form]]
+  (when-not (ifn? pred)
+    (throw (ex-info "Validator predicate must implement IFn" {:schema form :pred pred})))
+  (when-not (or (nil? error-message) (string? error-message))
+    (throw (ex-info "Validator error message must be a string or nil"
+                    {:schema form :error-message error-message}))))
+(m/=> validate-validator-args! [:=> [:cat [:vector :any]] :nil])
+
+(def ^:private malli-predicate-schemas
+  (into #{} (filter fn?) (keys (m/default-schemas))))
+
+(def ^:private max-schema-depth 128)
+(def ^:private ^:dynamic *active-thunks* #{})
+(def ^:private ^:dynamic *schema-depth* 0)
+
+(defn- malli-predicate? [x]
+  (contains? malli-predicate-schemas x))
+(m/=> malli-predicate? [:=> [:cat :any] :boolean])
+
+(defn- invoke-schema-thunk [thunk]
+  (try
+    (thunk)
+    (catch clojure.lang.ArityException e
+      (throw (ex-info "Schema function must be a 0-arity thunk or registered Malli predicate; wrap custom predicates in [:fn pred] or [:validate schema pred]"
+                      {:schema thunk}
+                      e)))))
+(m/=> invoke-schema-thunk [:=> [:cat fn?] :any])
+
+(defn- resolve-schema-step [schema seen depth]
+  (cond
+    (or (not (fn? schema)) (malli-predicate? schema))
+    [schema seen depth]
+
+    (contains? seen schema)
+    (throw (ex-info "Circular schema thunk detected" {:schema schema}))
+
+    (>= depth max-schema-depth)
+    (throw (ex-info "Maximum schema nesting depth exceeded" {:schema schema :max-depth max-schema-depth}))
+
+    :else
+    (recur (invoke-schema-thunk schema) (conj seen schema) (inc depth))))
+(m/=> resolve-schema-step [:=> [:cat :any [:set :any] :int] [:tuple :any [:set :any] :int]])
+
+(defn- with-resolved-schema [schema f]
+  (when (>= *schema-depth* max-schema-depth)
+    (throw (ex-info "Maximum schema nesting depth exceeded" {:schema schema :max-depth max-schema-depth})))
+  (let [[resolved seen next-depth] (resolve-schema-step schema *active-thunks* *schema-depth*)]
+    (binding [*active-thunks* seen
+              *schema-depth* (inc next-depth)]
+      (f resolved))))
+(m/=> with-resolved-schema [:=> [:cat :any ifn?] :any])
 
 (declare schema->malli)
 
 (defn- convert-schema
   ([v] (convert-schema v nil))
   ([v opts]
-   (cond
-     (nil? v) :nil
-     (fn? v) (convert-schema (v) opts)
-     (validate-schema? v) (let [[_ inner pred error-message] v]
-                            [:and
-                             (convert-schema inner opts)
-                             (if error-message
-                               [:fn {:error/message error-message} pred]
-                               [:fn pred])])
-     (default-schema? v) (convert-schema (second v) opts)
-     (optional-schema? v) [:maybe (convert-schema (second v) opts)]
-     (union-schema? v) (into [:or] (map #(convert-schema % opts) (rest v)))
-     (enum-schema? v) (if (and (= 2 (count v)) (sequential? (second v)))
-                        (into [:enum] (second v))
-                        v)
-     (map-of-schema? v) [:map-of (convert-schema (nth v 1) opts) (convert-schema (nth v 2) opts)]
-     (set-schema? v) [:set (convert-schema (second v) opts)]
-     (vector-schema? v) [:vector (convert-schema (first v) opts)]
-     (map? v) (schema->malli v opts)
-     (= :local-date v) [:fn #(instance? java.time.LocalDate %)]
-     (= :local-time v) [:fn #(instance? java.time.LocalTime %)]
-     (= :local-date-time v) [:fn #(instance? java.time.LocalDateTime %)]
-     (= :offset-date-time v) [:fn #(instance? java.time.OffsetDateTime %)]
-     :else v)))
+   (with-resolved-schema v
+     (fn [v]
+       (validate-reserved-form! v)
+       (cond
+         (nil? v) :nil
+         (validate-schema? v) (let [[_ inner pred error-message] v]
+                                (validate-validator-args! v)
+                                [:and
+                                 (convert-schema inner opts)
+                                 (if error-message
+                                   [:fn {:error/message error-message} pred]
+                                   [:fn pred])])
+         (default-schema? v) (convert-schema (second v) opts)
+         (optional-schema? v) [:maybe (convert-schema (second v) opts)]
+         (union-schema? v) (into [:or] (map #(convert-schema % opts) (rest v)))
+         (enum-schema? v) (if (and (= 2 (count v)) (sequential? (second v)))
+                            (into [:enum] (second v))
+                            v)
+         (map-of-schema? v) [:map-of (convert-schema (nth v 1) opts) (convert-schema (nth v 2) opts)]
+         (set-schema? v) [:set (convert-schema (second v) opts)]
+         (vector-schema? v) [:vector (convert-schema (first v) opts)]
+         (map? v) (schema->malli v opts)
+         (= :local-date v) [:fn #(instance? java.time.LocalDate %)]
+         (= :local-time v) [:fn #(instance? java.time.LocalTime %)]
+         (= :local-date-time v) [:fn #(instance? java.time.LocalDateTime %)]
+         (= :offset-date-time v) [:fn #(instance? java.time.OffsetDateTime %)]
+         :else v)))))
 (m/=> convert-schema [:function
                       [:=> [:cat :any] :any]
                       [:=> [:cat :any [:maybe :map]] :any]])
@@ -92,10 +166,11 @@
    (let [header (if (:closed opts) [:map {:closed true}] [:map])]
      (->> schema
           (map (fn [[k v]]
-                 (let [v (resolve-schema v)]
-                   (if (or (optional-schema? v) (default-schema? v))
-                     [k {:optional true} (convert-schema v opts)]
-                     [k (convert-schema v opts)]))))
+                 (with-resolved-schema v
+                   (fn [v]
+                     (if (or (optional-schema? v) (default-schema? v))
+                       [k {:optional true} (convert-schema v opts)]
+                       [k (convert-schema v opts)])))))
           (into header)))))
 (m/=> schema->malli [:function
                      [:=> [:cat :map] [:vector :any]]
@@ -287,12 +362,13 @@
 (defn- compile-map-node [schema opts]
   (let [detailed? (::detailed? opts false)
         fields (mapv (fn [[key schema]]
-                       (let [schema (resolve-schema schema)]
-                         (assoc (compile-node schema opts)
-                                :key key
-                                :optional? (optional-schema? schema)
-                                :default? (default-schema? schema)
-                                :default (when (default-schema? schema) (nth schema 2)))))
+                       (with-resolved-schema schema
+                         (fn [schema]
+                           (assoc (compile-node schema opts)
+                                  :key key
+                                  :optional? (optional-schema? schema)
+                                  :default? (default-schema? schema)
+                                  :default (when (default-schema? schema) (nth schema 2))))))
                      schema)]
     {:form (into [:map {:closed true}]
                  (map (fn [{:keys [key optional? form]}]
@@ -384,7 +460,8 @@
                      result))))}))
 (m/=> compile-union-node [:=> [:cat [:sequential :any] :map] :map])
 
-(defn- compile-validator-node [[_ schema pred error-message] opts]
+(defn- compile-validator-node [[_ schema pred error-message :as form] opts]
+  (validate-validator-args! form)
   (let [detailed? (::detailed? opts false)
         predicate-schema (when detailed?
                            (m/schema (if error-message [:fn {:error/message error-message} pred] [:fn pred])))
@@ -423,28 +500,33 @@
 (m/=> compile-leaf-node [:=> [:cat :any :map] :map])
 
 (defn- compile-node [schema opts]
-  (let [schema (resolve-schema schema)
-        detailed? (::detailed? opts false)
-        {:keys [decode] :as node}
-        (cond
-          (map? schema) (compile-map-node schema opts)
-          (default-schema? schema) (compile-node (second schema) opts)
-          (optional-schema? schema) (let [{:keys [form decode]} (compile-node (second schema) opts)]
-                                      {:form [:maybe form]
-                                       :decode (fn [value path]
-                                                 (if (nil? value) {:value nil} (decode value path)))})
-          (validate-schema? schema) (compile-validator-node schema opts)
-          (union-schema? schema) (compile-union-node (rest schema) opts)
-          (map-of-schema? schema) (compile-map-of-node schema opts)
-          (set-schema? schema) (compile-collection-node :set set? #{} (second schema) opts)
-          (vector-schema? schema) (compile-collection-node :vector sequential? [] (first schema) opts)
-          :else (compile-leaf-node schema opts))]
-    (assoc node :decode
-           (fn [value path]
-             (try
-               (decode value path)
-               (catch Exception _ (structural-failure value path :decoder-exception detailed?))
-               (catch AssertionError _ (structural-failure value path :decoder-exception detailed?)))))))
+  (with-resolved-schema schema
+    (fn [schema]
+      (validate-reserved-form! schema)
+      (let [detailed? (::detailed? opts false)
+            {:keys [decode] :as node}
+            (cond
+              (map? schema) (compile-map-node schema opts)
+              (default-schema? schema) (compile-node (second schema) opts)
+              (optional-schema? schema) (let [{:keys [form decode]} (compile-node (second schema) opts)]
+                                          {:form [:maybe form]
+                                           :decode (fn [value path]
+                                                     (if (nil? value) {:value nil} (decode value path)))})
+              (validate-schema? schema) (compile-validator-node schema opts)
+              (union-schema? schema) (compile-union-node (rest schema) opts)
+              (map-of-schema? schema) (compile-map-of-node schema opts)
+              (set-schema? schema) (compile-collection-node :set set? #{} (second schema) opts)
+              (vector-schema? schema) (compile-collection-node :vector sequential? [] (first schema) opts)
+              :else (compile-leaf-node schema opts))]
+        (assoc node :decode
+               (fn [value path]
+                 (try
+                   (decode value path)
+                   (catch InterruptedException e
+                     (.interrupt (Thread/currentThread))
+                     (throw e))
+                   (catch Exception _ (structural-failure value path :decoder-exception detailed?))
+                   (catch AssertionError _ (structural-failure value path :decoder-exception detailed?)))))))))
 (m/=> compile-node [:=> [:cat :any :map] :map])
 
 (defn validate

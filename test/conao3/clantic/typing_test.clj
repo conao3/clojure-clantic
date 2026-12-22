@@ -44,11 +44,15 @@
   (t/testing "default wraps type with value"
     (t/is (= [:default ct/int 0] (ct/default ct/int 0))))
 
-  (t/testing "union wraps types"
-    (t/is (= [:or ct/str ct/int] (ct/union ct/str ct/int))))
+  (t/testing "union wraps types and requires at least one argument"
+    (t/is (= [:or ct/str ct/int] (ct/union ct/str ct/int)))
+    (t/is (= [:or ct/int] (ct/union ct/int)))
+    (t/is (thrown? Exception (eval '(conao3.clantic.typing/union)))))
 
-  (t/testing "enum wraps values"
-    (t/is (= [:enum "a" "b" "c"] (ct/enum "a" "b" "c"))))
+  (t/testing "enum wraps values and requires at least one argument"
+    (t/is (= [:enum "a" "b" "c"] (ct/enum "a" "b" "c")))
+    (t/is (= [:enum "a"] (ct/enum "a")))
+    (t/is (thrown? Exception (eval '(conao3.clantic.typing/enum)))))
 
   (t/testing "map-of wraps key and value schemas"
     (t/is (= [:map-of ct/keyword ct/str] (ct/map-of ct/keyword ct/str))))

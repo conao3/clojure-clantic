@@ -1039,3 +1039,81 @@
            (validation-errors {:m [:map-of :uuid :int]} {:m {"bad-uuid" "bad-int"}})))
   (t/is (= {:s #{["should be a uuid"]}}
            (validation-errors {:s [:set :uuid]} {:s #{"bad-1" "bad-2"}}))))
+
+(t/deftest schema-resolution-and-predicate-test
+  (t/testing "circular and excessively deep thunks fail fast with ex-info"
+    (let [calls (atom 0)
+          loop-fn (fn loop-fn []
+                    (when (> (swap! calls inc) 1000)
+                      (throw (IllegalStateException. "unbounded thunk loop")))
+                    loop-fn)]
+      (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Circular"
+              (c/compile-decoder {:a loop-fn})))
+      (t/is (<= @calls 2)))
+    (let [calls (atom 0)
+          rec-map (fn rec-map []
+                    (when (> (swap! calls inc) 1000)
+                      (throw (IllegalStateException. "unbounded recursive map thunk")))
+                    {:next [:optional rec-map]})]
+      (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Circular"
+              (c/compile-decoder rec-map)))
+      (t/is (<= @calls 2))
+      (reset! calls 0)
+      (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Circular"
+              (c/->malli rec-map)))
+      (t/is (<= @calls 2)))
+    (let [calls (atom 0)
+          inf-fn (fn inf-fn [n]
+                   (fn []
+                     (when (> (swap! calls inc) 1000)
+                       (throw (IllegalStateException. "unbounded schema depth")))
+                     {:next (inf-fn (inc n))}))]
+      (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"depth"
+              (c/compile-decoder (inf-fn 0))))
+      (t/is (< @calls 200)))
+    (let [shared (fn [] (ct/optional ct/int))]
+      (t/is (= {:a 1} (c/validate {:a shared :b shared} {:a "1"})))))
+
+  (t/testing "Malli built-in predicate schemas work as leaves while unknown non-0-arity fns give clear ex-info"
+    (t/is (= {:age 1} (c/validate {:age int?} {:age 1})))
+    (t/is (= [:map [:name string?]] (c/->malli {:name string?})))
+    (let [decoder (c/compile-decoder {:x pos-int?})]
+      (t/is (= {:ok {:x 5}} (c/decode-result decoder {:x 5})))
+      (t/is (= {:error [{:path [:x] :code :invalid-value}]}
+               (c/decode-result decoder {:x 0}))))
+    (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"0-arity thunk or registered Malli predicate"
+            (c/compile-decoder {:x even?})))))
+
+(t/deftest compile-time-validator-and-reserved-form-check-test
+  (t/testing "compile-decoder validates [:validate ...] arguments at compile time"
+    (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"predicate"
+            (c/compile-decoder {:a [:validate :int 123]})))
+    (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"error message"
+            (c/compile-decoder {:a [:validate :int even? 999]})))
+    (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"predicate"
+            (c/->malli {:a [:validate :int 123]}))))
+
+  (t/testing "malformed reserved forms are rejected and 1-element Malli forms are preserved"
+    (doseq [bad [[:or] [:enum] [:set] [:map-of] [:map-of :keyword]
+                 [:optional] [:default] [:default :int] [:validate] [:validate :int]
+                 [:re] [:and] [:fn]]]
+      (t/is (thrown? clojure.lang.ExceptionInfo (c/compile-decoder {:x bad})))
+      (t/is (thrown? clojure.lang.ExceptionInfo (c/->malli {:x bad}))))
+    (t/is (= [:map [:m [:map]] [:t [:tuple]]]
+             (c/->malli {:m [:map] :t [:tuple]})))
+    (let [decoder (c/compile-decoder {:m [:map] :t [:tuple]})]
+      (t/is (= {:ok {:m {:any 1} :t []}}
+               (c/decode-result decoder {:m {:any 1} :t []}))))))
+
+(t/deftest decoder-interrupted-exception-test
+  (let [decoder (c/compile-decoder
+                 {:a [:validate :int (fn [_] (throw (InterruptedException. "stop")))]})
+        outcome (try
+                  (c/decode-result decoder {:a 1})
+                  {:thrown? false :interrupted? false}
+                  (catch InterruptedException _
+                    {:thrown? true
+                     :interrupted? (.isInterrupted (Thread/currentThread))})
+                  (finally
+                    (Thread/interrupted)))]
+    (t/is (= {:thrown? true :interrupted? true} outcome))))

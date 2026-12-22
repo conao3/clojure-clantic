@@ -60,13 +60,13 @@
   [:default schema-fn default-value])
 (m/=> default [:=> [:cat :any :any] [:vector :any]])
 
-(defn union [& schema-fns]
-  (into [:or] schema-fns))
-(m/=> union [:=> [:cat [:* :any]] [:vector :any]])
+(defn union [schema-fn & more]
+  (into [:or schema-fn] more))
+(m/=> union [:=> [:cat :any [:* :any]] [:vector :any]])
 
-(defn enum [& values]
-  (into [:enum] values))
-(m/=> enum [:=> [:cat [:* :any]] [:vector :any]])
+(defn enum [value & more]
+  (into [:enum value] more))
+(m/=> enum [:=> [:cat :any [:* :any]] [:vector :any]])
 
 (defn map-of [key-schema value-schema]
   [:map-of key-schema value-schema])
