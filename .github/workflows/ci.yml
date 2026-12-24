@@ -38,3 +38,19 @@ jobs:
             clojure -Srepro -Sdeps "{:paths [] :deps {io.github.conao3/clantic {:local/root \"$jar_path\"}}}" \
               -M -e "(require '\''conao3.clantic '\''conao3.clantic.typing) (assert (= {:a 1} (conao3.clantic/validate {:a conao3.clantic.typing/int} {:a \"1\"})))"
           '
+
+  compatibility:
+    name: JDK ${{ matrix.jdk }}, Clojure ${{ matrix.clojure }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        jdk: ["17", "21", "25"]
+        clojure: ["1.11", "1.12"]
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v32.1.1
+      - run: nix develop .#jdk${{ matrix.jdk }} --command make test-clojure-${{ matrix.clojure }}

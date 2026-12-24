@@ -1,6 +1,7 @@
 (ns conao3.clantic-test
   (:require
    [clojure.edn :as edn]
+   [clojure.string :as str]
    [clojure.test :as t]
    [conao3.clantic :as c]
    [conao3.clantic.typing :as ct]
@@ -17,6 +18,14 @@
     (catch clojure.lang.ExceptionInfo e
       (t/is (= "Validation failed" (ex-message e)))
       (:errors (ex-data e)))))
+
+(defn- compile-error [compile-schema schema]
+  (try
+    (compile-schema schema)
+    ::no-error
+    (catch clojure.lang.ExceptionInfo e
+      (t/is (= "Invalid :default value" (ex-message e)))
+      (ex-data e))))
 
 (t/deftest compiled-decoder-contract-test
   (let [expansions (atom 0)
@@ -70,9 +79,9 @@
                                          :tags #{"private-tag"}})))))
 
   (t/testing "default values are decoded and checked"
-    (let [decoder (c/compile-decoder {:score [:default [:int {:min 0}] "-1"]
+    (let [decoder (c/compile-decoder {:score [:default [:int {:min 0}] "1"]
                                       :label [:default :boolean false]})]
-      (t/is (= {:error [{:path [:score] :code :invalid-value}]}
+      (t/is (= {:ok {:score 1 :label false}}
                (c/decode-result decoder {})))
       (t/is (= {:ok {:score 7 :label false}}
                (c/decode-result decoder {:score "7"})))))
@@ -676,7 +685,7 @@
   (t/testing "non-set for set schema throws Validation failed"
     (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Validation failed"
             (c/validate {:tags [:set :string]}
-                        {:tags ["a" "b"]}))))
+                        {:tags "a"}))))
 
   (t/testing "non-map for map-of schema throws Validation failed"
     (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Validation failed"
@@ -801,11 +810,13 @@
     (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Validation failed"
             (c/validate Range {:min "10" :max "5"}))))
 
-  (t/testing "ex-data keeps original value and schema"
-    (let [data (try (c/validate Range {:min "10" :max "5"})
-                    (catch clojure.lang.ExceptionInfo e (ex-data e)))]
-      (t/is (= {:min "10" :max "5"} (:value data)))
-      (t/is (= Range (:schema data)))))
+  (t/testing "ex-data holds the schema, and the raw value only on request"
+    (let [data-of (fn [opts]
+                    (try (c/validate Range {:min "10" :max "5"} opts)
+                         (catch clojure.lang.ExceptionInfo e (ex-data e))))]
+      (t/is (= {:errors ["min must be <= max"] :schema Range} (data-of {})))
+      (t/is (= {:errors ["min must be <= max"] :schema Range :value {:min "10" :max "5"}}
+               (data-of {:include-value? true})))))
 
   (t/testing "field errors are reported without running the predicate"
     (t/is (= {:max ["missing required key"]}
@@ -878,7 +889,7 @@
 
 (t/deftest shared-default-and-presence-test
   (let [schema {:settings (fn [] (ct/default
-                                  {:limits [(ct/default ct/int "0")]
+                                  {:limits [ct/int]
                                    :mode [:default :keyword "safe"]
                                    :note (fn [] (ct/optional ct/str))}
                                   {:limits '("2" "3") :unused true}))
@@ -896,11 +907,34 @@
                          :note (fn [] (ct/optional ct/str))})))
     (t/is (m/validate (c/output-schema decoder) cleaned)))
 
-  (t/testing "omitted invalid defaults fail like supplied values"
+  (t/testing "invalid defaults are compile errors that locate the bad value"
     (let [schema {:settings [:default {:ports [[:int {:min 1}]]} {:ports ["0"]}]}]
-      (t/is (= {:settings {:ports [["should be at least 1"]]}} (errors-of schema {})))
-      (t/is (= {:error [{:path [:settings :ports 0] :code :invalid-value}]}
-               (c/decode-result (c/compile-decoder schema) {}))))))
+      (doseq [compile-schema [c/compile-decoder c/compile-validator]]
+        (t/is (= {:key :settings
+                  :default {:ports ["0"]}
+                  :issues [{:path [:ports 0] :code :invalid-value}]}
+                 (compile-error compile-schema schema)))))
+    (t/is (= "bad default"
+             (try (c/compile-decoder {:a [:default [:validate :int (fn [_] (throw (Exception. "bad default")))] 1]})
+                  (catch clojure.lang.ExceptionInfo e (ex-message (ex-cause e)))))))
+
+  (t/testing "defaults are decoded once at compile time"
+    (let [calls (atom 0)
+          decoder (c/compile-decoder {:a [:default [:validate :int (fn [_] (swap! calls inc))] "1"]})]
+      (dotimes [_ 3] (t/is (= {:ok {:a 1}} (c/decode-result decoder {}))))
+      (t/is (= 1 @calls))))
+
+  (t/testing ":default outside a map field is rejected"
+    (doseq [schema [[:default :int 0]
+                    (fn [] (ct/default ct/int 0))
+                    {:a [[:default :int 0]]}
+                    {:a [:set [:default :int 0]]}
+                    {:a [:map-of :keyword [:default :int 0]]}
+                    {:a [:or [:default :int 0] :string]}
+                    {:a [:optional [:default :int 0]]}
+                    {:a [:default [:default :int 0] 1]}]
+            convert [c/compile-decoder c/->malli]]
+      (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"only supported as a map field" (convert schema))))))
 
 (t/deftest shared-validator-order-test
   (let [seen (atom [])
@@ -983,7 +1017,10 @@
     (t/is (= {:error [{:path [:score] :code :invalid-value}
                       {:path [:fallback] :code :invalid-value}
                       {:path [:raw] :code :invalid-value}]}
-             (c/decode-result (c/compile-decoder schema) raw)))
+             (c/decode-result (c/compile-decoder (assoc schema :fallback :int))
+                              (assoc raw :fallback "points:6"))))
+    (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid :default value"
+            (c/compile-decoder schema)))
     (t/is (= {:error [{:path [:score] :code :invalid-value}]}
              (c/decode-result decoder (assoc raw :score "points:0"))))
     (t/is (= {:error [{:path [:score] :code :predicate-failed}]}
@@ -1050,18 +1087,12 @@
       (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Circular"
               (c/compile-decoder {:a loop-fn})))
       (t/is (<= @calls 2)))
-    (let [calls (atom 0)
-          rec-map (fn rec-map []
-                    (when (> (swap! calls inc) 1000)
-                      (throw (IllegalStateException. "unbounded recursive map thunk")))
-                    {:next [:optional rec-map]})]
-      (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Circular"
-              (c/compile-decoder rec-map)))
-      (t/is (<= @calls 2))
-      (reset! calls 0)
-      (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Circular"
-              (c/->malli rec-map)))
-      (t/is (<= @calls 2)))
+    (doseq [wrap [ct/optional ct/nullable #(ct/union ct/int %) #(ct/validate % any?)]]
+      (let [unproductive (fn unproductive [] (wrap unproductive))]
+        (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Circular"
+                (c/compile-decoder unproductive)))
+        (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Circular"
+                (c/->malli {:a unproductive})))))
     (let [calls (atom 0)
           inf-fn (fn inf-fn [n]
                    (fn []
@@ -1096,7 +1127,8 @@
   (t/testing "malformed reserved forms are rejected and 1-element Malli forms are preserved"
     (doseq [bad [[:or] [:enum] [:set] [:map-of] [:map-of :keyword]
                  [:optional] [:default] [:default :int] [:validate] [:validate :int]
-                 [:re] [:and] [:fn]]]
+                 [:re] [:and] [:fn] [:nullable] [:vector] [:vector :int :int]
+                 [:enum {}] [:or {:error/message "x"}]]]
       (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid .* schema form"
               (c/compile-decoder {:x bad})))
       (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid .* schema form"
@@ -1128,8 +1160,8 @@
           optional-decoder (c/compile-decoder optional-schema)]
       (t/is (= {:age 0} (c/validate default-schema {})))
       (t/is (= {:ok {:age 0}} (c/decode-result default-decoder {})))
-      (t/is (= {:age ["must be even"]}
-               (errors-of {:age [:validate [:default :int 1] even? "must be even"]} {})))
+      (t/is (= {:key :age :default 1 :issues [{:path [] :code :predicate-failed}]}
+               (compile-error c/compile-decoder {:age [:validate [:default :int 1] even? "must be even"]})))
       (t/is (= {} (c/validate optional-schema {})))
       (t/is (= {:ok {}} (c/decode-result optional-decoder {})))
       (t/is (= {:age nil} (c/validate optional-schema {:age nil})))
@@ -1178,3 +1210,294 @@
   (t/is (= [:map [:a :int]] (c/->malli {:a :int} nil)))
   (t/is (= {:a 1} (c/validate {:a :int} {:a "1"} nil)))
   (t/is (= {:a 1} (c/validate [:validate {:a :int} map? nil] {:a "1"}))))
+
+(t/deftest strict-numeric-and-uuid-strings-test
+  (t/testing ":int accepts ASCII decimal digits only"
+    (doseq [[s n] {"0" 0 "+7" 7 "-007" -7 "9223372036854775807" Long/MAX_VALUE}]
+      (t/is (= n (c/validate :int s))))
+    (doseq [s ["" " 1" "1 " "1\n" "0x10" "1.0" "9223372036854775808" "\uff11\uff12"]]
+      (t/is (= ["should be an integer"] (errors-of :int s)) (pr-str s))))
+
+  (t/testing ":double accepts finite decimal notation only"
+    (doseq [[s n] {"1" 1.0 "-1.50" -1.5 "+2.5e3" 2500.0 "1E-2" 0.01}]
+      (t/is (= n (c/validate :double s))))
+    (doseq [s ["" "NaN" "Infinity" "-Infinity" "1e999" "-1e999" "\u00001.5" " 1.5" "1.5\n"
+               "1.5f" "1d" "0x1.0p3" "\uff11.\uff15"]]
+      (t/is (= ["should be a double"] (errors-of :double s)) (pr-str s))))
+
+  (t/testing "non-finite numbers need an opt-in"
+    (doseq [schema [:double [:double {:max 10.0}]]
+            n [##NaN ##-Inf]]
+      (t/is (= ["should be a finite double"] (errors-of schema n)))
+      (t/is (= {:error [{:path [] :code :invalid-value}]}
+               (c/decode-result (c/compile-decoder schema) n))))
+    (let [decoder (c/compile-decoder [:double] {:allow-non-finite? true})]
+      (t/is (= {:ok [##Inf ##-Inf ##Inf]}
+               (c/decode-result decoder ["Infinity" "-Infinity" ##Inf])))
+      (t/is (NaN? (first (:ok (c/decode-result decoder ["NaN"])))))
+      (t/is (contains? (c/decode-result decoder ["1e999"]) :error))))
+
+  (t/testing ":uuid accepts the 36-character form only"
+    (t/is (= #uuid "550e8400-e29b-41d4-a716-446655440000"
+             (c/validate :uuid "550E8400-E29B-41D4-A716-446655440000")))
+    (doseq [s ["1-1-1-1-1" "550e8400e29b41d4a716446655440000"
+               "550e8400-e29b-41d4-a716-446655440000\n"]]
+      (t/is (= ["should be a uuid"] (errors-of :uuid s)) (pr-str s)))))
+
+(t/deftest edn-safe-identifier-coercion-test
+  (t/testing "identifiers that survive an EDN round trip are converted"
+    (doseq [s ["foo" "foo-bar?" "a.b/c" "x-req" "->x" "a:b" "foo'" "\u540d\u524d" "nil" "123" "2xx"]]
+      (t/is (= (keyword s) (c/validate :keyword s))))
+    (doseq [s ["foo" "a.b/c" "+" "-" "/" "a/nil"]]
+      (t/is (= (symbol s) (c/validate :symbol s)))))
+
+  (t/testing "other strings stay strings and are rejected"
+    (doseq [s ["" "user :admin true" "/foo" "foo/" "a/b/c" ":admin" "a::b" "a:" "a:/b" "a/1" "a\n"
+               "a,b" "a;b" "a\"b" "(a)" "[a]" "{a}" "#a" "@a" "^a" "\\a" "a\u0000"]]
+      (t/is (= ["should be a keyword"] (errors-of :keyword s)) (pr-str s))
+      (t/is (= ["should be a symbol"] (errors-of :symbol s)) (pr-str s)))
+    (doseq [s ["nil" "true" "false" "123" "+1" "-1x" "\uff11"]]
+      (t/is (= ["should be a symbol"] (errors-of :symbol s)) (pr-str s))))
+
+  (t/testing "long input is handled without exhausting the stack"
+    (let [s (str/join (repeat 100000 "a:"))]
+      (t/is (= ["should be a keyword"] (errors-of :keyword s)))
+      (t/is (keyword? (c/validate :keyword (str s "a")))))))
+
+(t/deftest malli-mode-test
+  (let [pred #(pos? (:n %))
+        schema {:a [:default :int 0]
+                :b [:optional :string]
+                :c [:validate {:n :int} pred "positive"]
+                :d [:nullable [:vector {:min 1} :int]]}]
+    (t/is (= [:map
+              [:a {:optional true} :int]
+              [:b {:optional true} [:maybe :string]]
+              [:c [:and [:map [:n :int]] [:fn {:error/message "positive"} pred]]]
+              [:d [:maybe [:vector {:min 1} :int]]]]
+             (c/->malli schema)
+             (c/->malli schema {:mode :input})))
+    (t/is (= [:map {:closed true}
+              [:a :int]
+              [:b {:optional true} [:maybe :string]]
+              [:c [:map {:closed true} [:n :int]]]
+              [:d [:maybe [:vector {:min 1} :int]]]]
+             (c/->malli schema {:mode :output})
+             (c/output-schema (c/compile-decoder schema))))
+    (t/is (= [:map [:a :int]]
+             (c/->malli {:a [:default :int 0]} {:mode :output :closed false})))
+    (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid :mode"
+            (c/->malli schema {:mode :other})))))
+
+(t/deftest top-level-schema-test
+  (t/is (= 1 (c/validate ct/int "1")))
+  (t/is (= [1 2] (c/validate [:int] ["1" 2])))
+  (t/is (= {:a 1} (c/validate [:map-of :keyword :int] {"a" "1"})))
+  (t/is (= "x" (c/validate [:or :int :string] "x")))
+  (t/is (= {:a 1} (c/validate (fn [] {:a :int}) {:a "1" :b 2})))
+  (t/is (nil? (c/validate [:nullable :int] nil)))
+  (t/is (= ["should be an integer"] (errors-of :int "x"))))
+
+(t/deftest collection-properties-test
+  (t/testing "properties keep coercion and constrain the decoded collection"
+    (doseq [[schema good expected bad message]
+            [[[:vector {:min 2} :int] ["1" "2"] [1 2] ["1"] "should have at least 2 elements"]
+             [[:set {:min 2} :keyword] #{"a" "b"} #{:a :b} #{"a" :a} "should have at least 2 elements"]
+             [[:map-of {:max 1} :keyword :int] {"a" "1"} {:a 1} {"a" "1" "b" "2"} "should have at most 1 elements"]]]
+      (t/is (= expected (c/validate schema good)))
+      (t/is (= [message] (errors-of schema bad)))
+      (t/is (= {:error [{:path [] :code :invalid-value}]}
+               (c/decode-result (c/compile-decoder schema) bad)))))
+  (t/is (= {:v [nil ["should be an integer"]]} (errors-of {:v [:vector {:min 5} :int]} {:v [1 "x"]})))
+  (t/is (= ["ids please"] (errors-of [:vector {:error/message "ids please"} :int] 1)))
+  (t/is (= [1 2] (c/validate [:vector :int] ["1" "2"])))
+
+  (t/testing "union properties are recognized by their namespaced keys"
+    (let [schema [:or {:error/message "id please"} :int :uuid]]
+      (t/is (= 1 (c/validate schema "1")))
+      (t/is (= ["id please"] (errors-of schema "x")))
+      (t/is (= schema (c/->malli schema))))
+    (t/is (= {:message "x"} (c/validate [:or {:message :string} :int] {:message "x"})))
+    (t/is (= {:user/name "x"} (c/validate [:or {:user/name :string} :int] {:user/name "x"}))))
+
+  (t/testing "an enum property map keeps a sequential value literal"
+    (t/is (= [:enum 1 2] (c/->malli (ct/enum [1 2]))))
+    (t/is (= [:enum {} [1 2]] (c/->malli (ct/enum {} [1 2]))))
+    (t/is (= [1 2] (c/validate (ct/enum {} [1 2]) [1 2])))
+    (t/is (contains? (c/decode-result (c/compile-decoder (ct/enum {} [1 2])) 1) :error))))
+
+(t/deftest compiled-validator-test
+  (let [expansions (atom 0)
+        check (c/compile-validator {:age (fn [] (swap! expansions inc) ct/int)})]
+    (t/is (= {:age 1} (check {:age "1" :extra 1})))
+    (dotimes [_ 2]
+      (t/is (= {:age ["should be an integer"]}
+               (try (check {:age "x"})
+                    (catch clojure.lang.ExceptionInfo e (:errors (ex-data e)))))))
+    (t/is (= 1 @expansions))))
+
+(t/deftest exception-cause-test
+  (let [boom (ex-info "boom" {})
+        cause-of (fn [schema value]
+                   (try (c/validate schema value)
+                        (catch clojure.lang.ExceptionInfo e (ex-cause e))))
+        throwing [:validate :int (fn [_] (throw boom))]]
+    (t/is (identical? boom (cause-of {:rows [{:n throwing}]} {:rows [{:n 1}]})))
+    (t/is (identical? boom (cause-of [:or throwing :string] 1)))
+    (t/is (nil? (cause-of {:n :int} {:n "x"})))
+    (t/is (= {:error [{:path [] :code :decoder-exception}]}
+             (c/decode-result (c/compile-decoder throwing) 1)))))
+
+(t/deftest json-boundary-test
+  (t/testing ":nullable requires the key and accepts nil"
+    (let [decoder (c/compile-decoder {:a (ct/nullable ct/int)})]
+      (t/is (= {:ok {:a nil}} (c/decode-result decoder {:a nil})))
+      (t/is (= {:ok {:a 1}} (c/decode-result decoder {:a "1"})))
+      (t/is (= {:error [{:path [:a] :code :missing-key}]} (c/decode-result decoder {})))))
+
+  (t/testing "sequential input is accepted for :set"
+    (t/is (= #{:a :b} (c/validate [:set :keyword] ["a" "b" "a"])))
+    (t/is (= #{["should be an integer"]} (errors-of [:set :int] [1 "x"]))))
+
+  (t/testing "strings match keyword enum members without creating keywords"
+    (t/is (= :active (c/validate [:enum :active :inactive] "active")))
+    (t/is (= :a/b (c/validate [:enum :a/b] "a/b")))
+    (t/is (= "active" (c/validate [:enum "active" :active] "active")))
+    (t/is (= {:status ["should be either :active or :inactive"]}
+             (errors-of {:status [:enum :active :inactive]} {:status "other"}))))
+
+  (t/testing ":key-fn finds input keys while output and issues use declared keys"
+    (let [schema {:user-id :int
+                  :profile {:nick-name [:optional :string]}
+                  :settings [:default {:max-size [:default :int 1]} {:max-size 3}]}
+          opts {:key-fn #(str/replace (name %) "-" "_")}
+          decoder (c/compile-decoder schema opts)]
+      (t/is (= {:ok {:user-id 1 :profile {:nick-name "Ada"} :settings {:max-size 3}}}
+               (c/decode-result decoder {"user_id" "1" "profile" {"nick_name" "Ada"}})))
+      (t/is (= {:ok {:user-id 1 :profile {} :settings {:max-size 1}}}
+               (c/decode-result decoder {"user_id" "1" "profile" {} "settings" {}})))
+      (t/is (= {:error [{:path [:user-id] :code :missing-key}]}
+               (c/decode-result decoder {:user-id 1 "profile" {}})))
+      (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"same input key"
+              (c/compile-decoder {:a/x :int :b/x :int} {:key-fn name}))))))
+
+(defn- java-map [^java.util.Map m] (java.util.HashMap. m))
+(defn- java-list [^java.util.Collection items] (java.util.ArrayList. items))
+(defn- java-set [^java.util.Collection items] (java.util.HashSet. items))
+
+(t/deftest coercion-mode-and-guards-test
+  (t/testing ":strict disables built-in coercion"
+    (let [opts {:coercion :strict}]
+      (doseq [[schema value] [[:int "1"] [:double 1] [:boolean "true"] [:keyword "a"] [:local-date "2026-01-15"]
+                              [[:enum :a] "a"] [[:set :int] [1]] [[:int] (java-list [1])]
+                              [{:a :int} (java-map {:a 1})]]]
+        (t/is (contains? (c/decode-result (c/compile-decoder schema) value) :ok) (pr-str schema))
+        (t/is (contains? (c/decode-result (c/compile-decoder schema opts) value) :error) (pr-str schema)))
+      (t/is (= {:a 1 :b [2]} (c/validate {:a :int :b [:int]} {:a 1 :b '(2) :c 3} opts)))))
+
+  (t/testing "Java collections decode to Clojure collections"
+    (let [input (java-map {:ids (java-list ["1" "2"])
+                           :tags (java-set ["a"])
+                           :scores (java-map {"x" "1"})})
+          schema {:ids [:int] :tags [:set :keyword] :scores [:map-of :keyword :int]}
+          result (c/validate schema input)]
+      (t/is (= {:ids [1 2] :tags #{:a} :scores {:x 1}} result))
+      (t/is (every? coll? (cons result (vals result))))
+      (t/is (= {:ids [["should be an integer"]]}
+               (errors-of {:ids [:int]} {:ids (java-list ["x"])})))))
+
+  (t/testing ":max-items bounds every collection, including infinite sequences"
+    (let [opts {:max-items 2}
+          decoder (c/compile-decoder {:v [:optional [:int]] :s [:optional [:set :int]]
+                                      :m [:optional [:map-of :int :int]]}
+                                     opts)]
+      (t/is (= {:ok {:v [1 2]}} (c/decode-result decoder {:v [1 2]})))
+      (doseq [[k value] {:v (range) :s #{1 2 3} :m {1 1 2 2 3 3}}]
+        (t/is (= {:error [{:path [k] :code :too-many-items}]} (c/decode-result decoder {k value}))))
+      (t/is (= ["should have fewer items"]
+               (try (c/validate [:int] (range) opts)
+                    (catch clojure.lang.ExceptionInfo e (:errors (ex-data e))))))))
+
+  (t/testing ":set-collision :error reports items that become equal"
+    (let [opts {:set-collision :error}
+          decoder (c/compile-decoder {:ids [:set :int]} opts)]
+      (t/is (= {:ok {:ids #{1 2}}} (c/decode-result decoder {:ids ["1" 2]})))
+      (t/is (= {:error [{:path [:ids 1] :code :value-collision}
+                        {:path [:ids 2] :code :invalid-value}]}
+               (c/decode-result decoder {:ids ["1" 1 "x"]})))
+      (t/is (= {:ids ["multiple input items resolve to the same value"]}
+               (try (c/validate {:ids [:set :int]} {:ids [1 "1"]} opts)
+                    (catch clojure.lang.ExceptionInfo e (:errors (ex-data e))))))
+      (t/is (some? (try (c/validate {:ids [:set :int]} {:ids [1 "1" "x"]} opts)
+                        (catch clojure.lang.ExceptionInfo e (:errors (ex-data e))))))))
+
+  (t/testing "invalid options are rejected"
+    (doseq [opts [{:coercion :loose} {:max-items -1} {:key-fn 1} {:set-collision true}]]
+      (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid .* option" (c/compile-decoder :int opts))))))
+
+(defn- tree-schema []
+  {:value :int
+   :children (ct/default (ct/seq tree-schema) [])})
+
+(defn- optional-chain []
+  (ct/optional {:next optional-chain}))
+
+(declare expression-schema)
+
+(defn- operation-schema []
+  {:op [:enum :add :mul] :args [:vector {:min 1} expression-schema]})
+
+(defn- expression-schema []
+  (ct/union ct/int operation-schema))
+
+(t/deftest recursive-schema-test
+  (t/testing "self references"
+    (let [decoder (c/compile-decoder tree-schema)
+          input {:value "1" :children [{:value "2" :extra 1} {:value 3 :children []}]}
+          expected {:value 1 :children [{:value 2 :children []} {:value 3 :children []}]}]
+      (t/is (= {:ok expected} (c/decode-result decoder input)))
+      (t/is (= {:error [{:path [:children 0 :children 0 :value] :code :invalid-value}]}
+               (c/decode-result decoder {:value 1 :children [{:value 1 :children [{:value "x"}]}]})))
+      (t/is (= {:children [{:value ["missing required key"]}]}
+               (errors-of tree-schema {:value 1 :children [{}]})))
+      (t/is (= [:schema {:registry {::c/ref-1 [:map {:closed true}
+                                               [:value :int]
+                                               [:children [:vector [:ref ::c/ref-1]]]]}}
+                [:ref ::c/ref-1]]
+               (c/output-schema decoder)))
+      (t/is (m/validate (c/output-schema decoder) expected))
+      (t/is (not (m/validate (c/output-schema decoder) {:value 1})))
+      (t/is (m/validate (c/->malli tree-schema) {:value 1 :children [{:value 2}]}))
+      (t/is (map? (mj/transform (c/->malli tree-schema))))))
+
+  (t/testing "a reference in field position keeps the presence of its schema"
+    (t/is (= {:next {:next nil}} (c/validate optional-chain {:next {:next nil}})))
+    (t/is (= {:next {}} (c/validate {:next optional-chain} {:next {}}))))
+
+  (t/testing "mutual references nested in another schema"
+    (let [schema {:left expression-schema :right expression-schema}
+          input {:left {:op "add" :args ["1" {:op "mul" :args [2]}]} :right "3"}
+          expected {:left {:op :add :args [1 {:op :mul :args [2]}]} :right 3}]
+      (t/is (= expected (c/validate schema input)))
+      (t/is (m/validate (c/->malli schema {:mode :output}) expected))))
+
+  (t/testing "options and defaults reach recursive references"
+    (let [node (fn node []
+                 {:id :int :child [:default [:nullable node] {:id "7" :child nil}]})]
+      (t/is (= {:id 1 :child {:id 7 :child nil}} (c/validate node {"id" 1} {:key-fn name})))
+      (t/is (= {:id 1 :child {:id 2 :child nil}}
+               (c/validate node {"id" 1 "child" {"id" 2 "child" nil}} {:key-fn name})))))
+
+  (t/testing "defaults that expand forever are compile errors"
+    (let [node (fn node [] {:child [:default node {}]})]
+      (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid :default value"
+              (c/compile-decoder node)))))
+
+  (t/testing "input nesting is bounded"
+    (let [nested (fn [depth] (nth (iterate (fn [v] {:next v}) nil) depth))
+          decoder (c/compile-decoder optional-chain)]
+      (t/is (= {:ok (nested 200)} (c/decode-result decoder (nested 200))))
+      (t/is (= [:max-depth-exceeded]
+               (mapv :code (:error (c/decode-result decoder (nested 20000))))))
+      (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Validation failed"
+              (c/validate optional-chain (nested 20000)))))))

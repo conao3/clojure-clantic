@@ -4,7 +4,7 @@
 
 <p align="center"><a href="https://clojars.org/io.github.conao3/clantic"><img src="https://img.shields.io/clojars/v/io.github.conao3/clantic" alt="Clojars Project"></a> <a href="https://github.com/conao3/clojure-clantic/actions/workflows/ci.yml"><img src="https://github.com/conao3/clojure-clantic/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/clojure-clantic" alt="License"></a> <a href="https://github.com/conao3/clojure-clantic/stargazers"><img src="https://img.shields.io/github/stars/conao3/clojure-clantic?style=flat" alt="GitHub stars"></a></p>
 
-<p align="center"><a href="#installation">Installation</a> | <a href="#compiled-decoders">Compiled Decoders</a> | <a href="#custom-malli-transformers">Transformers</a> | <a href="#malli-interop">Malli Interop</a> | <a href="#schema-reference">Schema Reference</a> | <a href="#typing-dsl">Typing DSL</a> | <a href="#license">License</a></p>
+<p align="center"><a href="#installation">Installation</a> | <a href="#compiled-decoders">Compiled Decoders</a> | <a href="#options">Options</a> | <a href="#custom-malli-transformers">Transformers</a> | <a href="#malli-interop">Malli Interop</a> | <a href="#schema-reference">Schema Reference</a> | <a href="#typing-dsl">Typing DSL</a> | <a href="#license">License</a></p>
 
 <h1>clantic</h1>
 
@@ -97,15 +97,26 @@ Invalid input throws `clojure.lang.ExceptionInfo` with humanized Malli errors in
   (catch Exception e
     (ex-data e)))
 ;;=> {:errors {:age ["should be an integer"]}
-;;    :value {:age "not-a-number"}
 ;;    :schema {:age :int}}
 ```
 
-Because `ex-data` retains the raw unstripped `:value` and `:schema` (which may contain sensitive input fields or predicate functions), return or log only `:errors` at external boundaries. When error values must never carry input data, use `compile-decoder` and `decode-result` instead.
+The raw input is added to `ex-data` as `:value` only with the option `{:include-value? true}`. When a predicate, transformer, or input operation raised an exception, the first one is available as `ex-cause` for debugging. Return only `:errors` at external boundaries, because `:schema` may hold predicate functions, a cause may hold input values, and `:errors` itself may hold the input keys of typed maps. When error values must never carry input data, use `compile-decoder` and `decode-result` instead.
+
+`c/validate` accepts any Clantic schema, including scalars such as `:int`, collections, unions, and typing functions. It compiles the schema on every call. Compile it once with `c/compile-validator` when the same schema handles many inputs:
+
+```clojure
+(def validate-user (c/compile-validator {:name :string :age :int}))
+
+(validate-user {:name "Alice" :age "30"})
+;;=> {:name "Alice" :age 30}
+
+(validate-user {:name "Alice" :age "unknown"})
+;; throws, :errors {:age ["should be an integer"]}
+```
 
 ## Installation
 
-Requires Clojure 1.11 or later. Add `clantic` from Clojars to your `deps.edn`:
+Requires JDK 17 or later and Clojure 1.11 or later. Add `clantic` from Clojars to your `deps.edn`:
 
 ```clojure
 {:deps {io.github.conao3/clantic {:mvn/version "0.3.0"}}}
@@ -141,7 +152,7 @@ Compile a schema once and reuse the opaque `CompiledDecoder` value for each inpu
 ;;    [:nickname {:optional true} [:maybe :string]]]
 ```
 
-`decode-result` coerces and validates defaults on omission. A supplied `nil` is validated as a value and stays present when accepted. Custom predicates run after the underlying value is decoded, with defaults filled and extra keys removed from Clantic map literals.
+Defaults are decoded and checked once during compilation, so an invalid default is a compile error. A supplied `nil` is validated as a value and stays present when accepted. Custom predicates run after the underlying value is decoded, with defaults filled and extra keys removed from Clantic map literals.
 
 An issue contains a path and one of these codes:
 
@@ -151,11 +162,41 @@ An issue contains a path and one of these codes:
 | `:invalid-value` | The value failed its type or constraint check |
 | `:predicate-failed` | A custom Clantic predicate rejected the decoded value |
 | `:key-collision` | Two input keys decoded to the same typed-map key |
+| `:value-collision` | Two set items decoded to the same value with `{:set-collision :error}` |
+| `:too-many-items` | A collection exceeded `:max-items` |
+| `:max-depth-exceeded` | Input to a recursive schema exceeded a path length of 256 |
 | `:decoder-exception` | A predicate, transformer, or input operation raised an exception |
 
-Paths start at `[]` and use declared field names and zero-based collection indices. Typed maps (`:map-of`) use the entry's iteration index followed by `:key` or `:value` so input keys stay out of error results. Both `:set` and `:map-of` indices follow input iteration order (which is unspecified for unsorted Clojure hash maps and sets). Typed-map key collisions are reported as errors instead of silently overwriting a value; sets still deduplicate. Unions use the first successful branch and combine distinct issues when every branch fails.
+Paths start at `[]` and use declared field names and zero-based collection indices. Typed maps (`:map-of`) use the entry's iteration index followed by `:key` or `:value` so input keys stay out of error results. Both `:set` and `:map-of` indices follow input iteration order (which is unspecified for unsorted Clojure hash maps and sets). Typed-map key collisions are reported as errors instead of silently overwriting a value; sets deduplicate unless `{:set-collision :error}` is given. Unions use the first successful branch and combine distinct issues when every branch fails.
 
 `output-schema` returns a Malli form for the successful value, with literal Clantic maps closed recursively and defaulted entries marked required. It retains the underlying shape of `[:validate ...]` for consumers such as Grafir and cljsound, while the decoder enforces the predicate at runtime. Malli forms passed through directly keep their own validation rules and report failures at the containing path in `decode-result`. Forms containing JVM predicates or regex objects require a Clojure runtime and may be outside static tools' supported schema subset.
+
+## Options
+
+`validate`, `compile-validator`, and `compile-decoder` take the same options map:
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `:transformer` | none | Malli transformer applied to leaves before built-in coercion |
+| `:coercion` | `:lax` | `:strict` disables built-in coercion and accepts only Clojure maps, sequential collections, and sets |
+| `:key-fn` | none | Function from a declared map key to its input key |
+| `:allow-non-finite?` | `false` | Accept `NaN`, `Infinity`, and `-Infinity` for `:double` |
+| `:max-items` | none | Largest accepted size of each vector, set, and typed map |
+| `:set-collision` | `:dedupe` | `:error` reports set items that become equal after decoding |
+| `:include-value?` | `false` | Add the raw input to `ex-data` as `:value` (`validate` and `compile-validator` only) |
+
+In `:lax` mode, `java.util.Map`, `java.util.List`, and `java.util.Set` values decode to Clojure collections. Set `:max-items` for untrusted input; it also stops on infinite lazy sequences.
+
+`:key-fn` reads string or renamed keys directly, without turning untrusted input keys into keywords. Results and issue paths use the declared keys, and so do `:default` values:
+
+```clojure
+(require '[clojure.string :as str])
+
+(c/validate {:user-id :int :status [:enum :active :inactive] :tags [:set :keyword]}
+            {"user_id" "1" "status" "active" "tags" ["admin"]}
+            {:key-fn #(str/replace (name %) "-" "_")})
+;;=> {:user-id 1 :status :active :tags #{:admin}}
+```
 
 ## Custom Malli Transformers
 
@@ -196,7 +237,14 @@ Every `clantic` schema converts to a standard Malli schema with `c/->malli`, so 
 ;;            [:name :string]]]]
 ```
 
-`c/->malli` marks `:default` map fields with `{:optional true}` to describe accepted input keys. When you need the post-decode output contract (where maps are closed and defaulted fields are required), use `(c/output-schema (c/compile-decoder schema))`.
+`c/->malli` describes accepted input keys by default (`{:mode :input}`), so `:default` map fields carry `{:optional true}`. `{:mode :output}` describes decoded values instead, where maps are closed and defaulted fields are required. It returns the same form as `c/output-schema`:
+
+```clojure
+(c/->malli {:name :string :role [:default :keyword :user]} {:mode :output})
+;;=> [:map {:closed true}
+;;    [:name :string]
+;;    [:role :keyword]]
+```
 
 ## Schema Reference
 
@@ -206,12 +254,20 @@ Every `clantic` schema converts to a standard Malli schema with `c/->malli`, so 
 | --- | --- | --- |
 | `:string` | String values | `"hello"` -> `"hello"` |
 | `:int` | Integer values | `"42"` -> `42` |
-| `:double` | Floating-point values | `"3.14"` -> `3.14`, `3` -> `3.0` |
+| `:double` | Finite floating-point values | `"3.14"` -> `3.14`, `3` -> `3.0` |
 | `:boolean` | Boolean values | `"true"` -> `true`, `"false"` -> `false` |
 | `:keyword` | Clojure keywords | `"foo"` -> `:foo` |
 | `:symbol` | Clojure symbols | `"foo"` -> `foo` |
 | `:uuid` | UUID values | `"550e8400-..."` -> `#uuid "550e8400-..."` |
 | `:nil` | Nil values | `nil` -> `nil` |
+| `:any` | Any value, unchanged | none |
+
+String coercion accepts one canonical notation per type:
+
+- `:int` takes an optional sign and ASCII digits.
+- `:double` takes finite ASCII decimal notation such as `"-1.5"` or `"2e3"`. Whitespace, `"1.5f"`, hexadecimal notation, and `"1e999"` are rejected.
+- `:keyword` and `:symbol` take identifiers that read back from EDN as the same value, such as `"foo"` or `"app/foo"`. Strings such as `""`, `":admin"`, or `"user :admin true"` are rejected. Use a `:transformer` to convert free-form text.
+- `:uuid` takes the 36-character form.
 
 Registered Malli predicate functions such as `int?`, `string?`, and `pos-int?` can also be used directly as leaf schemas.
 
@@ -248,10 +304,38 @@ Registered Malli predicate functions such as `int?`, `string?`, and `pos-int?` c
             {:tags #{"a" "b"}})
 ;;=> {:tags #{:a :b}}
 
+;; Sequential input such as a JSON array is accepted for a set
+(c/validate {:tags [:set :keyword]}
+            {:tags ["a" "b" "a"]})
+;;=> {:tags #{:a :b}}
+
 ;; Typed maps
 (c/validate {:scores [:map-of :string :int]}
             {:scores {"alice" "100" "bob" "85"}})
 ;;=> {:scores {"alice" 100 "bob" 85}}
+```
+
+`:vector`, `:set`, and `:map-of` accept a Malli property map. Items are coerced first, and then the constraints are checked on the decoded collection:
+
+```clojure
+(c/validate {:ids [:vector {:min 1 :max 3} :int]} {:ids ["1" "2"]})
+;;=> {:ids [1 2]}
+
+(c/validate {:ids [:vector {:min 1} :int]} {:ids []})
+;; throws, :errors {:ids ["should have at least 1 elements"]}
+```
+
+### Recursive Schemas
+
+A function schema may refer to itself or to other function schemas from inside a map, vector, set, or typed map. `c/->malli` and `c/output-schema` express the recursion as a local registry with `:ref` schemas:
+
+```clojure
+(defn Tree []
+  {:value :int
+   :children [:default [Tree] []]})
+
+(c/validate Tree {:value "1" :children [{:value "2"}]})
+;;=> {:value 1 :children [{:value 2 :children []}]}
 ```
 
 ### Unions and Enums
@@ -268,7 +352,17 @@ Registered Malli predicate functions such as `int?`, `string?`, and `pos-int?` c
 (def StatusEnum ["active" "inactive" "pending"])
 (c/validate {:status [:enum StatusEnum]} {:status "active"})
 ;;=> {:status "active"}
+
+;; A string selects the keyword member with the same name
+(c/validate {:status [:enum :active :inactive]} {:status "active"})
+;;=> {:status :active}
+
+;; A property map keeps a sequential value literal instead of expanding it
+(c/validate {:pair [:enum {} [1 2]]} {:pair [1 2]})
+;;=> {:pair [1 2]}
 ```
+
+A union accepts Malli properties such as `[:or {:error/message "should be an id"} :int :uuid]`. Because a map can also be a union branch, a leading map counts as properties only when every key is a Malli property key in the `error`, `gen`, `json-schema`, `swagger`, `openapi`, `decode`, or `encode` namespace.
 
 ### Optional Fields and Defaults
 
@@ -285,7 +379,17 @@ Registered Malli predicate functions such as `int?`, `string?`, and `pos-int?` c
 ;;=> {:name "Alice" :age 0}
 ```
 
-A supplied `nil` is not replaced by a default. It is accepted only when the field schema allows it, and a required nullable field (`[:or :nil :int]`) must still be present.
+A supplied `nil` is not replaced by a default. It is accepted only when the field schema allows it. `[:nullable schema]` accepts `nil` while the key itself stays required:
+
+```clojure
+(c/validate {:age [:nullable :int]} {:age nil})
+;;=> {:age nil}
+
+(c/validate {:age [:nullable :int]} {})
+;; throws, :errors {:age ["missing required key"]}
+```
+
+`:default` is only valid as a map field schema, optionally wrapped in `:validate`. Using it elsewhere, or with a value its schema rejects, raises an error when the schema is compiled.
 
 ### Constrained Types
 
@@ -376,16 +480,22 @@ If you prefer editor completion and symbol checks over raw keywords, use `conao3
 | `(ct/symbol opts)` | `[:symbol opts]` | Constrained symbol |
 | `(ct/uuid opts)` | `[:uuid opts]` | Constrained UUID |
 | `(ct/re pattern)` | `[:re pattern]` | String matching a regex |
+| `ct/nil-type` | `:nil` | Nil only |
+| `ct/any` | `:any` | Any value |
 | `ct/local-date` | `:local-date` | `java.time.LocalDate` |
 | `ct/local-time` | `:local-time` | `java.time.LocalTime` |
 | `ct/local-date-time` | `:local-date-time` | `java.time.LocalDateTime` |
 | `ct/offset-date-time` | `:offset-date-time` | `java.time.OffsetDateTime` |
 | `(ct/seq schema)` | `[schema]` | Vector of values |
+| `(ct/seq schema opts)` | `[:vector opts schema]` | Constrained vector, e.g., `{:min 1}` |
 | `(ct/set-of schema)` | `[:set schema]` | Set of values |
+| `(ct/set-of schema opts)` | `[:set opts schema]` | Constrained set |
 | `(ct/map-of k v)` | `[:map-of k v]` | Map with typed keys and values |
+| `(ct/map-of k v opts)` | `[:map-of opts k v]` | Constrained typed map |
 | `(ct/union s & more)` | `[:or ...]` | Union type (one or more branches) |
 | `(ct/enum v & more)` | `[:enum ...]` | Enum type (one or more values) |
 | `(ct/optional schema)` | `[:optional schema]` | Optional field |
+| `(ct/nullable schema)` | `[:nullable schema]` | Nil or a value; the key stays required |
 | `(ct/default schema v)` | `[:default schema v]` | Field with default value |
 | `(ct/validate schema pred)` | `[:validate schema pred]` | Custom validator |
 | `(ct/validate schema pred msg)` | `[:validate schema pred msg]` | Custom validator with error message |
@@ -396,6 +506,9 @@ If you prefer editor completion and symbol checks over raw keywords, use `conao3
 nix develop --command make check   # Format check, clj-kondo, and tests
 nix develop --command make jar     # Build jar and pom.xml under target/
 nix develop --command make repl    # Start nREPL with CIDER middleware
+
+# Run the tests on another JDK (17, 21, 25) and Clojure (1.11, 1.12)
+nix develop .#jdk17 --command make test-clojure-1.11
 ```
 
 ## License

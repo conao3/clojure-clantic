@@ -22,6 +22,10 @@ lint:
 test:
 	clojure -M:dev -m cognitect.test-runner
 
+.PHONY: test-clojure-1.11 test-clojure-1.12
+test-clojure-1.11 test-clojure-1.12: test-clojure-%:
+	clojure -M:dev:clojure-$* -m cognitect.test-runner
+
 .PHONY: jar
 jar:
 	clojure -T:build jar

@@ -25,19 +25,24 @@
       perSystem =
         { pkgs, config, ... }:
         let
-          jdk = pkgs.jdk25;
-          clojure = pkgs.clojure.override { inherit jdk; };
+          mkDevShell =
+            jdk:
+            pkgs.mkShell {
+              packages = [
+                jdk
+                (pkgs.clojure.override { inherit jdk; })
+                pkgs.clj-kondo
+                pkgs.cljstyle
+                config.treefmt.build.wrapper
+              ];
+            };
         in
         {
-          devShells.default = pkgs.mkShell {
-            packages = [
-              jdk
-              clojure
-              pkgs.clj-kondo
-              pkgs.cljstyle
-              pkgs.uv
-              config.treefmt.build.wrapper
-            ];
+          devShells = {
+            default = mkDevShell pkgs.jdk25;
+            jdk17 = mkDevShell pkgs.jdk17;
+            jdk21 = mkDevShell pkgs.jdk21;
+            jdk25 = mkDevShell pkgs.jdk25;
           };
 
           treefmt = {

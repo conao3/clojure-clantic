@@ -3,13 +3,17 @@ on:
   workflow_dispatch:
     inputs:
       version_bump:
-        description: Version bump type
+        description: Version bump type (ignored when redeploy_tag is set)
         required: true
         type: choice
         options:
           - patch
           - minor
           - major
+      redeploy_tag:
+        description: Existing vX.Y.Z tag to deploy again without a version bump
+        required: false
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -24,6 +28,7 @@ defaults:
 jobs:
   check:
     name: Bump version
+    if: inputs.redeploy_tag == ''
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -127,9 +132,51 @@ jobs:
           git tag -a "v$VERSION" -m "$LIB v$VERSION" "$commit"
           git push --atomic origin "$commit:refs/heads/$DEFAULT_BRANCH" "refs/tags/v$VERSION"
 
+  resolve-tag:
+    name: Resolve the tag to redeploy
+    if: inputs.redeploy_tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Require the default branch and a release tag
+        env:
+          TAG: ${{ inputs.redeploy_tag }}
+        run: |
+          if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+            echo "::error::Dispatch the release workflow from $DEFAULT_BRANCH."
+            exit 1
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::redeploy_tag must look like vX.Y.Z."
+            exit 1
+          fi
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.redeploy_tag }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the tagged version
+        id: version
+        env:
+          TAG: ${{ inputs.redeploy_tag }}
+        run: |
+          if ! git merge-base --is-ancestor HEAD "origin/$DEFAULT_BRANCH"; then
+            echo "::error::$TAG is not on $DEFAULT_BRANCH."
+            exit 1
+          fi
+          version=$(sed -n 's/.*:version "\([0-9.]*\)".*/\1/p' deps.edn)
+          if [[ "v$version" != "$TAG" ]]; then
+            echo "::error::$TAG holds version $version in deps.edn."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   publish:
     name: Deploy to Clojars
-    needs: [check, tag]
+    needs: [check, tag, resolve-tag]
+    if: ${{ !cancelled() && (needs.tag.result == 'success' || needs.resolve-tag.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -140,7 +187,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          ref: v${{ needs.check.outputs.version }}
+          ref: refs/tags/v${{ needs.check.outputs.version || needs.resolve-tag.outputs.version }}
           persist-credentials: false
       - uses: cachix/install-nix-action@v32.1.1
       - name: Deploy to Clojars
@@ -151,7 +198,8 @@ jobs:
 
   github-release:
     name: Create GitHub Release
-    needs: [check, publish]
+    needs: [check, resolve-tag, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -159,5 +207,11 @@ jobs:
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.check.outputs.version }}
-        run: gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$LIB v$VERSION" --generate-notes
+          VERSION: ${{ needs.check.outputs.version || needs.resolve-tag.outputs.version }}
+        run: |
+          existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"v$VERSION\") | .id")
+          if [[ -n "$existing" ]]; then
+            echo "Release v$VERSION already exists."
+            exit 0
+          fi
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$LIB v$VERSION" --generate-notes

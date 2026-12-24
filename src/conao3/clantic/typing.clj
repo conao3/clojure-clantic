@@ -61,6 +61,18 @@
             [:=> [:cat] :keyword]
             [:=> [:cat :map] [:tuple [:= :uuid] :map]]])
 
+(defn nil-type
+  "Return a schema that accepts only nil."
+  []
+  :nil)
+(m/=> nil-type [:=> [:cat] :keyword])
+
+(defn any
+  "Return a schema that accepts every value unchanged."
+  []
+  :any)
+(m/=> any [:=> [:cat] :keyword])
+
 (defn local-date
   "Return a java.time.LocalDate schema."
   []
@@ -86,16 +98,25 @@
 (m/=> offset-date-time [:=> [:cat] :keyword])
 
 (defn seq
-  "Wrap schema-fn in a Clantic vector schema [schema-fn]."
-  [schema-fn]
-  [schema-fn])
-(m/=> seq [:=> [:cat :any] [:vector :any]])
+  "Wrap schema-fn in a Clantic vector schema [schema-fn], or [:vector opts schema-fn]
+  when given a Malli property map."
+  ([schema-fn] [schema-fn])
+  ([schema-fn opts] [:vector opts schema-fn]))
+(m/=> seq [:function
+           [:=> [:cat :any] [:vector :any]]
+           [:=> [:cat :any :map] [:vector :any]]])
 
 (defn optional
   "Mark a map field schema as optional and nilable [:optional schema-fn]."
   [schema-fn]
   [:optional schema-fn])
 (m/=> optional [:=> [:cat :any] [:vector :any]])
+
+(defn nullable
+  "Accept nil in addition to schema-fn [:nullable schema-fn]. A nullable map field is still required."
+  [schema-fn]
+  [:nullable schema-fn])
+(m/=> nullable [:=> [:cat :any] [:vector :any]])
 
 (defn default
   "Attach a default value [:default schema-fn default-value] used when a map key is omitted."
@@ -111,22 +132,28 @@
 
 (defn enum
   "Build an enum schema [:enum value ...] from one or more allowed values.
-  Passing a single sequential collection expands its elements during schema conversion."
+  Passing a single sequential collection expands its elements during schema conversion.
+  A leading Malli property map keeps the values literal, as in (enum {} [1 2])."
   [value & more]
   (into [:enum value] more))
 (m/=> enum [:=> [:cat :any [:* :any]] [:vector :any]])
 
 (defn map-of
-  "Build a typed map schema [:map-of key-schema value-schema]."
-  [key-schema value-schema]
-  [:map-of key-schema value-schema])
-(m/=> map-of [:=> [:cat :any :any] [:vector :any]])
+  "Build a typed map schema [:map-of key-schema value-schema], or
+  [:map-of opts key-schema value-schema] when given a Malli property map."
+  ([key-schema value-schema] [:map-of key-schema value-schema])
+  ([key-schema value-schema opts] [:map-of opts key-schema value-schema]))
+(m/=> map-of [:function
+              [:=> [:cat :any :any] [:vector :any]]
+              [:=> [:cat :any :any :map] [:vector :any]]])
 
 (defn set-of
-  "Build a typed set schema [:set schema]."
-  [schema]
-  [:set schema])
-(m/=> set-of [:=> [:cat :any] [:vector :any]])
+  "Build a typed set schema [:set schema], or [:set opts schema] when given a Malli property map."
+  ([schema] [:set schema])
+  ([schema opts] [:set opts schema]))
+(m/=> set-of [:function
+              [:=> [:cat :any] [:vector :any]]
+              [:=> [:cat :any :map] [:vector :any]]])
 
 (defn re
   "Build a regular-expression string schema [:re pattern] from a string or Pattern."

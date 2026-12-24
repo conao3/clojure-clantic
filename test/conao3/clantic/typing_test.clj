@@ -34,6 +34,11 @@
     (t/is (= :local-date-time (ct/local-date-time)))
     (t/is (= :offset-date-time (ct/offset-date-time))))
 
+  (t/testing "nil-type and any return their keywords"
+    (t/is (= :nil (ct/nil-type)))
+    (t/is (= :any (ct/any)))
+    (t/is (= {:n nil :x "raw"} (c/validate {:n ct/nil-type :x ct/any} {:n nil :x "raw"}))))
+
   (t/testing "nil can be used directly"
     (t/is (= {:v nil}
              (c/validate {:v nil} {:v nil})))))
@@ -44,6 +49,14 @@
 
   (t/testing "optional wraps type"
     (t/is (= [:optional ct/int] (ct/optional ct/int))))
+
+  (t/testing "nullable wraps type"
+    (t/is (= [:nullable ct/int] (ct/nullable ct/int))))
+
+  (t/testing "collection helpers accept a property map"
+    (t/is (= [:vector {:min 1} ct/int] (ct/seq ct/int {:min 1})))
+    (t/is (= [:set {:min 1} ct/int] (ct/set-of ct/int {:min 1})))
+    (t/is (= [:map-of {:min 1} ct/str ct/int] (ct/map-of ct/str ct/int {:min 1}))))
 
   (t/testing "optional with nested map"
     (t/is (= [:optional {:name ct/str}]

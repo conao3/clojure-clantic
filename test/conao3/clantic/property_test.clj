@@ -1,5 +1,6 @@
 (ns conao3.clantic.property-test
   (:require
+   [clojure.edn :as edn]
    [clojure.test :as t]
    [clojure.test.check :as tc]
    [clojure.test.check.generators :as gen]
@@ -11,7 +12,8 @@
 (set! *warn-on-reflection* true)
 
 (def ^:private valid-issue-codes
-  #{:missing-key :invalid-value :predicate-failed :key-collision :decoder-exception})
+  #{:missing-key :invalid-value :predicate-failed :key-collision :value-collision
+    :too-many-items :max-depth-exceeded :decoder-exception})
 
 (defn- nan-safe= [a b]
   (cond
@@ -90,6 +92,8 @@
         [2 (map-schema-gen sub)]
         [2 (gen/fmap vector sub)]
         [1 (gen/fmap (fn [s] [:set s]) leaf-schema-gen)]
+        [1 (gen/fmap (fn [s] [:nullable s]) sub)]
+        [1 (gen/fmap (fn [s] [:vector {:max 2} s]) sub)]
         [2 (gen/let [k (gen/elements [:keyword :string :uuid [:int {:min 10}] {:id :int}])
                      v sub]
              [:map-of k v])]
@@ -143,7 +147,10 @@
       (and (vector? s) (= :validate (first s)))
       (value-for-schema-gen (second s))
 
-      (and (vector? s) (= :optional (first s)))
+      (and (vector? s) (= :vector (first s)))
+      (gen/vector (value-for-schema-gen (peek s)) 0 3)
+
+      (and (vector? s) (contains? #{:optional :nullable} (first s)))
       (gen/one-of [(gen/return nil) (value-for-schema-gen (second s))])
 
       (and (vector? s) (= :default (first s)))
@@ -197,6 +204,22 @@
                     [1 scalar-value-gen]])]
     [schema input]))
 
+(def ^:private identifier-candidate-gen
+  (gen/one-of
+   [gen/string
+    (gen/fmap #(apply str %) (gen/vector (gen/elements "aZ0:/.+-#'nil\"\\ \n\u540d\uff11") 0 6))]))
+
+(t/deftest identifier-coercion-round-trips-through-edn-property-test
+  (let [decoders (mapv c/compile-decoder [:keyword :symbol])
+        result (tc/quick-check
+                2000
+                (prop/for-all [s identifier-candidate-gen]
+                              (every? (fn [decoder]
+                                        (let [{:keys [ok]} (c/decode-result decoder s)]
+                                          (or (nil? ok) (= [ok] (edn/read-string (pr-str [ok]))))))
+                                      decoders)))]
+    (t/is (:pass? result) (pr-str (select-keys result [:seed :shrunk])))))
+
 (t/deftest decoder-and-validate-equivalence-property-test
   (let [seed (or (some-> (System/getenv "CLANTIC_PBT_SEED") parse-long)
                  (System/currentTimeMillis))
@@ -210,6 +233,7 @@
                                          redecoded (c/decode-result decoder v)]
                                      (and (nan-safe= v validated)
                                           (m/validate out-schema v)
+                                          (= out-schema (m/form (m/schema (c/->malli schema {:mode :output}))))
                                           (contains? redecoded :ok)
                                           (nan-safe= v (:ok redecoded))))
                                    (let [issues (:error decoded)
