@@ -124,6 +124,8 @@ Requires JDK 17 or later and Clojure 1.11 or later. Add `clantic` from Clojars t
 
 To track an unreleased commit on `master`, you can also use a Git dependency with the `io.github.conao3/clantic` coordinate (`:git/url "https://github.com/conao3/clojure-clantic"` and `:git/sha "<commit-sha>"`).
 
+See [Upgrading from 0.3 to 0.4](docs/upgrading-to-0.4.md) for the schemas and callers that need a change.
+
 ## Compiled Decoders
 
 Compile a schema once and reuse the opaque `CompiledDecoder` value for each input, such as rows returned by a Grafir resolver:

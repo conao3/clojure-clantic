@@ -83,11 +83,16 @@
               :else
               (recur (conj steps {:kind :setup :form form})))))))))
 
-(t/deftest readme-code-examples-test
-  (t/is (.exists (io/file "README.md")))
-  (let [blocks (extract-clojure-blocks (slurp "README.md"))
+(def ^:private documents
+  ["README.md" "docs/upgrading-to-0.4.md"])
+
+(t/deftest document-code-examples-test
+  (doseq [document documents]
+    (t/is (.exists (io/file document)))
+    (t/is (seq (extract-clojure-blocks (slurp document)))
+          (str "Expected at least one ```clojure block with ;;=> in " document)))
+  (let [blocks (mapcat (comp extract-clojure-blocks slurp) documents)
         checked (atom 0)]
-    (t/is (seq blocks) "Expected at least one ```clojure block with ;;=> in README.md")
     (doseq [block blocks]
       (let [ns-sym (gensym "conao3.clantic.readme-doc-test-")
             temp-ns (create-ns ns-sym)]
@@ -102,14 +107,14 @@
                 :assert-eq (do
                              (swap! checked inc)
                              (t/is (= expected (eval form))
-                                   (str "README example mismatch for form: " (pr-str form))))
+                                   (str "Document example mismatch for form: " (pr-str form))))
                 :assert-throws (do
                                  (swap! checked inc)
                                  (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Validation failed"
                                          (eval form))
-                                       (str "README throwing example did not throw Validation failed: "
+                                       (str "Document throwing example did not throw Validation failed: "
                                             (pr-str form)))))))
           (finally
             (remove-ns ns-sym)))))
     (t/is (>= @checked 20)
-          (str "Expected at least 20 verified README examples, got " @checked))))
+          (str "Expected at least 20 verified document examples, got " @checked))))
