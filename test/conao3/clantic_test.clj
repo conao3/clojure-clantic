@@ -1418,6 +1418,21 @@
                (try (c/validate [:int] (range) opts)
                     (catch clojure.lang.ExceptionInfo e (:errors (ex-data e))))))))
 
+  (t/testing ":max-items accepts the largest long"
+    (let [opts {:max-items Long/MAX_VALUE}]
+      (doseq [[schema value] [[[:int] []] [[:int] [1]] [[:set :int] #{1}] [[:map-of :int :int] {1 2}]]]
+        (t/is (= {:ok value} (c/decode-result (c/compile-decoder schema opts) value)))
+        (t/is (= value (c/validate schema value opts))))))
+
+  (t/testing "only successfully decoded set members can collide"
+    (let [decoder (c/compile-decoder [:set {:x [:nullable :int]}] {:set-collision :error})]
+      (t/is (= {:error [{:path [0 :x] :code :missing-key}]}
+               (c/decode-result decoder [{} {:x nil}])))
+      (t/is (= {:error [{:path [1 :x] :code :missing-key}]}
+               (c/decode-result decoder [{:x nil} {}])))
+      (t/is (= {:error [{:path [1] :code :value-collision}]}
+               (c/decode-result decoder [{:x nil} {:x nil}])))))
+
   (t/testing ":set-collision :error reports items that become equal"
     (let [opts {:set-collision :error}
           decoder (c/compile-decoder {:ids [:set :int]} opts)]
@@ -1425,11 +1440,11 @@
       (t/is (= {:error [{:path [:ids 1] :code :value-collision}
                         {:path [:ids 2] :code :invalid-value}]}
                (c/decode-result decoder {:ids ["1" 1 "x"]})))
-      (t/is (= {:ids ["multiple input items resolve to the same value"]}
-               (try (c/validate {:ids [:set :int]} {:ids [1 "1"]} opts)
-                    (catch clojure.lang.ExceptionInfo e (:errors (ex-data e))))))
-      (t/is (some? (try (c/validate {:ids [:set :int]} {:ids [1 "1" "x"]} opts)
-                        (catch clojure.lang.ExceptionInfo e (:errors (ex-data e))))))))
+      (doseq [ids [[1 "1"] [1 "1" "x"]]]
+        (let [e (t/is (thrown? clojure.lang.ExceptionInfo
+                        (c/validate {:ids [:set :int]} {:ids ids} opts)))]
+          (t/is (= {:ids ["multiple input items resolve to the same value"]}
+                   (:errors (ex-data e))))))))
 
   (t/testing "invalid options are rejected"
     (doseq [opts [{:coercion :loose} {:max-items -1} {:key-fn 1} {:set-collision true}]]

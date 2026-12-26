@@ -618,7 +618,7 @@
         (not (accepts-container? type value env))
         (structural-failure value path :invalid-value env props)
 
-        (and max-items (> (bounded-count (inc max-items) value) max-items))
+        (and max-items (> (bounded-count (#?(:clj inc' :cljs inc) max-items) value) max-items))
         ;; The rejected input may be unbounded, so it never reaches the error data.
         (structural-failure nil path :too-many-items env)
 
@@ -646,13 +646,17 @@
                           (prefix-errors result (if set-target? (:value result) index))))
                       value)]
          (if detect-collisions?
-           (reduce (fn [result [index child]]
-                     (if (and (not (:issues child)) (contains? (:value result) (:value child)))
-                       (merge-errors result
-                                     (structural-failure value (conj path index) :value-collision env))
-                       (merge-errors (update result :value conj (:value child)) child)))
-                   {:value #{}}
-                   (map-indexed vector results))
+           (->
+            (reduce (fn [result [index child]]
+                      (let [item (:value child)]
+                        (cond
+                          (:issues child) (merge-errors (update result :value conj item) child)
+                          (contains? (:seen result) item)
+                          (merge-errors result (structural-failure value (conj path index) :value-collision env))
+                          :else (-> result (update :value conj item) (update :seen conj item)))))
+                    {:value #{} :seen #{}}
+                    (map-indexed vector results))
+            (dissoc :seen))
            (collect-results (if set-target? #{} []) results)))))))
 (m/=> compile-sequence-node [:=> [:cat :map :map] ifn?])
 
@@ -769,8 +773,8 @@
         (let [result (decode value path)]
           (if (:issues result)
             (let [failed (if failed
-                           (-> (merge-errors failed result)
-                               (update :value merge-failure-values (:value result)))
+                           (cond-> (merge-errors failed result)
+                             (:detailed? env) (update :value merge-failure-values (:value result)))
                            result)]
               (cond
                 (seq remaining) (recur remaining failed)

@@ -21,7 +21,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@v32.1.1
-      - run: nix develop --command make check
+      - run: nix develop --command make format-check lint
       - run: nix develop --command make jar
       - name: Verify packaged JAR contents and production classpath load
         run: |
