@@ -1,0 +1,36 @@
+{
+  "base": "643312fe1430b181c84fbf05b8daa5a47a0fe235",
+  "stage": 1,
+  "findings": [
+    {
+      "id": "S1",
+      "kind": "bug",
+      "location": "src/conao3/clantic.cljc:649-654",
+      "title": "Failed set items participate in collision detection",
+      "probe": "(c/decode-result (c/compile-decoder [:set {:x [:nullable :int]}] {:set-collision :error}) [{} {:x nil}])",
+      "observed": "Missing key at [0 :x] and value collision at [1]. Detailed validation reports only the collision.",
+      "expected": "Only the missing key. The second item is the first successfully decoded item.",
+      "reason": "The first failed map contributes {:x nil} to the same set used for membership checks. Track successful values separately, as typed maps do."
+    },
+    {
+      "id": "S2",
+      "kind": "bug",
+      "location": "src/conao3/clantic.cljc:621",
+      "title": "Largest accepted JVM limit breaks nonempty and empty collections",
+      "probe": "(c/decode-result (c/compile-decoder [:int] {:max-items Long/MAX_VALUE}) [1])",
+      "observed": ":decoder-exception at []. Calling validate gives ArithmeticException (long overflow) as the cause.",
+      "expected": "{:ok [1]}",
+      "reason": "nat-int? accepts this limit. The checked inc overflows before bounded-count sees the input. Test the upper boundary alongside the infinite sequence case."
+    },
+    {
+      "id": "T1",
+      "kind": "weak assertion",
+      "location": "test/conao3/clantic_test.clj:1431-1432",
+      "title": "Mixed set error test accepts success",
+      "probe": "Substitute a successful return of {:ids #{1}} for the validate call in the try expression.",
+      "observed": "some? accepts both the returned map and any non-nil :errors payload.",
+      "expected": "Fail on normal return and check the intended error payload on ExceptionInfo.",
+      "reason": "The preceding assertion tests a collision without an invalid item. Keep the mixed input and make the catch path mandatory."
+    }
+  ]
+}

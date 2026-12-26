@@ -1,0 +1,100 @@
+{
+  "base": "643312fe1430b181c84fbf05b8daa5a47a0fe235",
+  "runtime": "Linux OpenJDK 21.0.13, Clojure 1.12.8, Malli 0.20.4, test.check 1.1.3, Cognitect test-runner dfb30dd",
+  "method": "Ten serial fresh JVMs, monotonic wall time from process launch to exit including startup, dev/user.clj instrumentation and all five test namespaces. Dependencies staged separately. CLI Maven resolution failed, so jars were fetched directly and the same runner invoked via clojure.main.",
+  "command": "java -Djdk.attach.allowAttachSelf -cp 'src:dev:test:/tmp/jars/*:<test-runner checkout>/src' clojure.main -m cognitect.test-runner",
+  "median_seconds": 7.0598938785,
+  "observed_flakes": 0,
+  "runs": [
+    {
+      "run": 1,
+      "wall_ns": 6468342759,
+      "exit": 0,
+      "tests": 62,
+      "assertions": 953,
+      "failures": 0,
+      "errors": 0
+    },
+    {
+      "run": 2,
+      "wall_ns": 7015694295,
+      "exit": 0,
+      "tests": 62,
+      "assertions": 953,
+      "failures": 0,
+      "errors": 0
+    },
+    {
+      "run": 3,
+      "wall_ns": 7199323315,
+      "exit": 0,
+      "tests": 62,
+      "assertions": 953,
+      "failures": 0,
+      "errors": 0
+    },
+    {
+      "run": 4,
+      "wall_ns": 6888757387,
+      "exit": 0,
+      "tests": 62,
+      "assertions": 953,
+      "failures": 0,
+      "errors": 0
+    },
+    {
+      "run": 5,
+      "wall_ns": 7539004712,
+      "exit": 0,
+      "tests": 62,
+      "assertions": 953,
+      "failures": 0,
+      "errors": 0
+    },
+    {
+      "run": 6,
+      "wall_ns": 7073672020,
+      "exit": 0,
+      "tests": 62,
+      "assertions": 953,
+      "failures": 0,
+      "errors": 0
+    },
+    {
+      "run": 7,
+      "wall_ns": 7295239929,
+      "exit": 0,
+      "tests": 62,
+      "assertions": 953,
+      "failures": 0,
+      "errors": 0
+    },
+    {
+      "run": 8,
+      "wall_ns": 7046115737,
+      "exit": 0,
+      "tests": 62,
+      "assertions": 953,
+      "failures": 0,
+      "errors": 0
+    },
+    {
+      "run": 9,
+      "wall_ns": 6869071239,
+      "exit": 0,
+      "tests": 62,
+      "assertions": 953,
+      "failures": 0,
+      "errors": 0
+    },
+    {
+      "run": 10,
+      "wall_ns": 7434344605,
+      "exit": 0,
+      "tests": 62,
+      "assertions": 953,
+      "failures": 0,
+      "errors": 0
+    }
+  ]
+}
