@@ -116,7 +116,7 @@ The raw input is added to `ex-data` as `:value` only with the option `{:include-
 
 ## Installation
 
-Requires JDK 17 or later and Clojure 1.11 or later. Add `clantic` from Clojars to your `deps.edn`:
+Clantic runs on JVM Clojure (JDK 17+, Clojure 1.11+), Babashka and ClojureScript. Add `clantic` from Clojars to your `deps.edn`:
 
 ```clojure
 {:deps {io.github.conao3/clantic {:mvn/version "0.3.0"}}}
@@ -172,6 +172,48 @@ An issue contains a path and one of these codes:
 Paths start at `[]` and use declared field names and zero-based collection indices. Typed maps (`:map-of`) use the entry's iteration index followed by `:key` or `:value` so input keys stay out of error results. Both `:set` and `:map-of` indices follow input iteration order (which is unspecified for unsorted Clojure hash maps and sets). Typed-map key collisions are reported as errors instead of silently overwriting a value; sets deduplicate unless `{:set-collision :error}` is given. Unions use the first successful branch and combine distinct issues when every branch fails.
 
 `output-schema` returns a Malli form for the successful value, with literal Clantic maps closed recursively and defaulted entries marked required. It retains the underlying shape of `[:validate ...]` for consumers such as Grafir and cljsound, while the decoder enforces the predicate at runtime. Malli forms passed through directly keep their own validation rules and report failures at the containing path in `decode-result`. Forms containing JVM predicates or regex objects require a Clojure runtime and may be outside static tools' supported schema subset.
+
+## Discriminated unions
+
+Use `[:dispatch key branches]` or `(ct/dispatch key branches)` for maps with a tag. The compiler builds a lookup table and runs only the selected branch. Each branch supplies the other fields. Clantic adds the required keyword key and retains the tag in the decoded map.
+
+```clojure
+(require '[conao3.clantic :as c])
+
+(def event
+  [:dispatch :kind
+   {:created {:id :int}
+    :deleted {:reason [:optional :string]}}])
+
+(def decode-event (c/compile-decoder event {:key-fn name}))
+
+(c/decode-result decode-event {"kind" "created" "id" "42"})
+;;=> {:ok {:kind :created :id 42}}
+
+(c/decode-result decode-event {"kind" "unknown"})
+;;=> {:error [{:path [:kind] :code :unknown-discriminator}]}
+
+(c/decode-result decode-event {})
+;;=> {:error [{:path [:kind] :code :missing-key}]}
+```
+
+Tags are keywords or strings with distinct JSON spellings. Lax decoding accepts a keyword tag as its string spelling, including its namespace. Strict decoding requires the exact tag. Lookup uses the raw input tag before leaf transformers. The discriminator path uses the declared key even when `:key-fn` changes the input key.
+
+## JSON Schema
+
+`c/->json-schema` returns a Draft 2020-12 map with string keys for a JSON encoder. The default input mode describes model types and required fields. Output mode closes maps and requires defaulted keys. The `:closed` option overrides map closure in either mode.
+
+```clojure
+(def model {:id :int :active [:default :boolean true]})
+
+(get (c/->json-schema model) "required")
+;;=> ["id"]
+
+(get (c/->json-schema model {:mode :output}) "additionalProperties")
+;;=> false
+```
+
+Dispatch exports as `oneOf` with a required single-value enum on each branch. Recursive models use `$defs` and `$ref`. Qualified keywords retain their namespace as `namespace/name`. Custom predicates contribute their underlying shape. Coercions, key transformations and predicate execution remain decoder behavior.
 
 ## Options
 
@@ -274,6 +316,8 @@ String coercion accepts one canonical notation per type:
 Registered Malli predicate functions such as `int?`, `string?`, and `pos-int?` can also be used directly as leaf schemas.
 
 ### Date and Time Types
+
+Clojure and Babashka decode to the Java classes below. ClojureScript validates and retains ISO strings, with a four-digit year for dates and a required offset or `Z` for offset date-times.
 
 | Type | Java Class | JSON Schema Format | Coercion Example |
 | --- | --- | --- | --- |
@@ -503,6 +547,8 @@ If you prefer editor completion and symbol checks over raw keywords, use `conao3
 | `(ct/validate schema pred msg)` | `[:validate schema pred msg]` | Custom validator with error message |
 
 ## Development
+
+Run the shared suite with `make test-bb` (Babashka and Clojure CLI) or `make test-cljs` (Node.js and Clojure CLI). The JVM suite includes the same tests.
 
 ```bash
 nix develop --command make check   # Format check, clj-kondo, and tests

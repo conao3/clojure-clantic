@@ -2,32 +2,56 @@
   (:require
    [clojure.string :as str]
    [malli.core :as m]
-   [malli.error :as me]))
+   [malli.error :as me]
+   [malli.json-schema :as json]))
 
-(set! *warn-on-reflection* true)
+#?(:clj (set! *warn-on-reflection* true))
 
 ;; Schema parsing: every entry point reads a Clantic schema through parse-schema,
 ;; and Malli forms and decoders are both derived from the resulting node tree.
 
 (def ^:private reserved-vector-tags
-  #{:optional :nullable :default :or :enum :vector :set :map-of :validate :map :tuple :re :and :fn})
+  #{:optional :nullable :default :dispatch :or :enum :vector :set :map-of :validate :map :tuple :re :and :fn})
 
 (def ^:private constrainable-types
   #{:string :int :double :boolean :keyword :symbol :uuid})
 
+#?(:cljs
+   (defn- iso-date? [s]
+     (and (string? s)
+          (boolean (re-matches #"[0-9]{4}-[0-9]{2}-[0-9]{2}" s))
+          (let [date (js/Date. s)]
+            (and (js/Number.isFinite (.getTime date))
+                 (= s (subs (.toISOString date) 0 10)))))))
+#?(:cljs (m/=> iso-date? [:=> [:cat :any] :boolean]))
+
+#?(:cljs
+   (defn- iso-time? [s]
+     (and (string? s)
+          (boolean (re-matches #"(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\.[0-9]{1,9})?)?" s)))))
+#?(:cljs (m/=> iso-time? [:=> [:cat :any] :boolean]))
+
+#?(:cljs
+   (defn- iso-date-time? [s offset?]
+     (boolean
+      (when (string? s)
+        (when-let [[_ date time zone] (re-matches #"(.+)T([^Z+-]+)(Z|[+-](?:(?:0[0-9]|1[0-7]):[0-5][0-9]|18:00))?" s)]
+          (and (iso-date? date) (iso-time? time) (= offset? (some? zone))))))))
+#?(:cljs (m/=> iso-date-time? [:=> [:cat :any :boolean] :boolean]))
+
 (def ^:private temporal-forms
   {:local-date [:fn {:error/message "should be a LocalDate"
                      :json-schema {:type "string" :format "date"}}
-                #(instance? java.time.LocalDate %)]
+                #?(:clj #(instance? java.time.LocalDate %) :cljs iso-date?)]
    :local-time [:fn {:error/message "should be a LocalTime"
                      :json-schema {:type "string" :format "time"}}
-                #(instance? java.time.LocalTime %)]
+                #?(:clj #(instance? java.time.LocalTime %) :cljs iso-time?)]
    :local-date-time [:fn {:error/message "should be a LocalDateTime"
                           :json-schema {:type "string" :format "date-time"}}
-                     #(instance? java.time.LocalDateTime %)]
+                     #?(:clj #(instance? java.time.LocalDateTime %) :cljs #(iso-date-time? % false))]
    :offset-date-time [:fn {:error/message "should be an OffsetDateTime"
                            :json-schema {:type "string" :format "date-time"}}
-                      #(instance? java.time.OffsetDateTime %)]})
+                      #?(:clj #(instance? java.time.OffsetDateTime %) :cljs #(iso-date-time? % true))]})
 
 (def ^:private property-namespaces
   #{"error" "gen" "json-schema" "swagger" "openapi" "decode" "encode"})
@@ -90,7 +114,7 @@
     (val entry)
     (let [schema (try
                    (thunk)
-                   (catch clojure.lang.ArityException e
+                   (catch #?(:clj clojure.lang.ArityException :cljs :default) e
                      (throw (ex-info "Schema function must be a 0-arity thunk or registered Malli predicate; wrap custom predicates in [:fn pred] or [:validate schema pred]"
                                      {:schema thunk}
                                      e))))]
@@ -163,6 +187,31 @@
      :members (set members)}))
 (m/=> parse-enum [:=> [:cat [:vector :any]] :map])
 
+(defn- json-name [tag]
+  (if (keyword? tag) (subs (str tag) 1) (str tag)))
+(m/=> json-name [:=> [:cat :any] :string])
+
+(defn- parse-dispatch [[_ key branches :as schema] ctx]
+  (when-not (and (= 3 (count schema)) (keyword? key)
+                 (map? branches) (seq branches)
+                 (every? #(or (keyword? %) (string? %)) (keys branches))
+                 (apply distinct? (map json-name (keys branches))))
+    (throw (ex-info "Invalid :dispatch schema form" {:schema schema})))
+  {:op :dispatch
+   :key key
+   :branches
+   (into {}
+         (map (fn [[tag branch]]
+                (let [node (parse-node branch ctx false)]
+                  (when-not (and (= :map (:op node))
+                                 (not-any? #(= key (:key %)) (:fields node)))
+                    (throw (ex-info "Dispatch branch must be a map without the discriminator field"
+                                    {:key key :tag tag :schema branch})))
+                  [tag (update node :fields conj
+                               {:key key :presence :required :child (parse-enum [:enum tag])})])))
+         branches)})
+(m/=> parse-dispatch [:=> [:cat [:vector :any] :map] :map])
+
 (defn- parse-vector [[tag :as schema] ctx field?]
   (let [constrained (when (and (= 2 (count schema)) (map? (second schema)))
                       (let [type (resolve-thunks tag ctx)]
@@ -180,6 +229,8 @@
 
       (contains? #{:optional :nullable} tag)
       {:op :maybe :child (parse-node (second schema) ctx false)}
+
+      (= :dispatch tag) (parse-dispatch schema ctx)
 
       (= :or tag)
       (let [[props branches] (split-properties schema)]
@@ -254,9 +305,14 @@
                           [key {:optional true} (emit child)]
                           [key (emit child)])))
                  (:fields node))
+      :dispatch (into [:multi {:dispatch (:key node)}]
+                      (map (fn [[tag branch]] [tag (emit branch)]))
+                      (:branches node))
       (:or :vector :set :map-of) (with-props node)
-      :maybe [:maybe (emit (:child node))]
-      :validate (if (= :output mode)
+      :maybe (if (:json? opts)
+               [:or (emit (:child node)) :nil]
+               [:maybe (emit (:child node))])
+      :validate (if (or (:json? opts) (= :output mode))
                   (emit (:child node))
                   [:and
                    (emit (:child node))
@@ -266,6 +322,15 @@
       :rec [:schema {:registry {(:id node) (emit (:child node))}} [:ref (:id node)]]
       :ref [:ref (:id node)])))
 (m/=> emit-malli [:=> [:cat :map :map] :any])
+
+(defn- model-form [schema opts json?]
+  (let [mode (:mode opts :input)]
+    (when-not (contains? #{:input :output} mode)
+      (throw (ex-info "Invalid :mode option" {:mode mode :allowed #{:input :output}})))
+    (emit-malli (parse-schema schema)
+                {:mode mode :json? json?
+                 :closed (boolean (:closed opts (= :output mode)))})))
+(m/=> model-form [:=> [:cat :any [:maybe :map] :boolean] :any])
 
 (defn ->malli
   "Convert a Clantic schema into a standard Malli schema.
@@ -279,30 +344,64 @@
   ([schema]
    (->malli schema {}))
   ([schema opts]
-   (let [mode (:mode opts :input)]
-     (when-not (contains? #{:input :output} mode)
-       (throw (ex-info "Invalid :mode option" {:mode mode :allowed #{:input :output}})))
-     (emit-malli (parse-schema schema)
-                 {:mode mode
-                  :closed (boolean (:closed opts (= :output mode)))}))))
+   (model-form schema opts false)))
 (m/=> ->malli [:function
                [:=> [:cat :any] :any]
                [:=> [:cat :any [:maybe :map]] :any]])
+
+;; JSON Schema export
+
+(defn- json-value [x]
+  (cond
+    (or (keyword? x) (symbol? x) (uuid? x)) (json-name x)
+    (map? x) (reduce-kv (fn [result k v]
+                          (let [key (json-name k)]
+                            (when (contains? result key)
+                              (throw (ex-info "Duplicate JSON property name" {:key key})))
+                            (assoc result key (json-value v))))
+                        {} x)
+    (coll? x) (mapv json-value x)
+    (instance? #?(:clj java.util.regex.Pattern :cljs js/RegExp) x)
+    #?(:clj (str x) :cljs (.-source x))
+    :else x))
+(m/=> json-value [:=> [:cat :any] :any])
+
+(defn ->json-schema
+  "Return a Draft 2020-12 JSON Schema map with string keys. Accepts the same
+  :mode and :closed options as ->malli. Predicates contribute their base shape."
+  ([schema] (->json-schema schema {}))
+  ([schema opts]
+   (let [form (model-form schema opts true)
+         result (json/transform form {::json/definitions-path "#/$defs/"})]
+     (json-value
+      (cond-> (assoc result :$schema "https://json-schema.org/draft/2020-12/schema")
+        (:definitions result) (-> (assoc :$defs (:definitions result)) (dissoc :definitions)))))))
+(m/=> ->json-schema [:function
+                     [:=> [:cat :any] :map]
+                     [:=> [:cat :any [:maybe :map]] :map]])
 
 ;; String coercion
 
 (def ^:private uuid-pattern
   #"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
+(defn- unicode-pattern [source]
+  #?(:clj (re-pattern source)
+     :cljs (js/RegExp. source "u")))
+(m/=> unicode-pattern [:=> [:cat :string] :any])
+
 (def ^:private identifier-segment-pattern
-  #"[\p{L}*!_?$%&=<>+\-.][\p{L}\p{M}\p{N}*!_?$%&=<>+\-.#':]*")
+  (unicode-pattern "[\\p{L}*!_?$%&=<>+\\-.][\\p{L}\\p{M}\\p{N}*!_?$%&=<>+\\-.#':]*"))
 
 (def ^:private numeric-keyword-pattern
-  #"[0-9][\p{L}\p{M}\p{N}*!_?$%&=<>+\-.#':]*")
+  (unicode-pattern "[0-9][\\p{L}\\p{M}\\p{N}*!_?$%&=<>+\\-.#':]*"))
+
+(def ^:private signed-number-pattern
+  (unicode-pattern "^[+\\-.]\\p{Nd}"))
 
 (defn- identifier-segment? [s]
   (and (some? (re-matches identifier-segment-pattern s))
-       (not (re-find #"^[+\-.]\p{Nd}" s))
+       (not (re-find signed-number-pattern s))
        (not (str/includes? s "::"))
        (not (str/ends-with? s ":"))))
 (m/=> identifier-segment? [:=> [:cat :string] :boolean])
@@ -339,7 +438,7 @@
   (or (when allow-non-finite?
         (get {"NaN" ##NaN "Infinity" ##Inf "-Infinity" ##-Inf} s))
       (when (re-matches #"[+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?" s)
-        (let [n (Double/parseDouble ^String s)]
+        (let [n (parse-double s)]
           (when-not (non-finite? n) n)))
       s))
 (m/=> string->double [:=> [:cat :string :boolean] :any])
@@ -347,19 +446,18 @@
 (defn- coerce-string [target s {:keys [allow-non-finite?]}]
   (try
     (case target
-      :int (if (re-matches #"[+-]?[0-9]+" s) (Long/parseLong ^String s) s)
+      :int (if (re-matches #"[+-]?[0-9]+" s) (or (parse-long s) s) s)
       :double (string->double s allow-non-finite?)
       :boolean (case s "true" true "false" false s)
       :keyword (string->keyword s)
       :symbol (string->symbol s)
-      :uuid (if (re-matches uuid-pattern s) (java.util.UUID/fromString s) s)
-      :local-date (java.time.LocalDate/parse ^CharSequence s)
-      :local-time (java.time.LocalTime/parse ^CharSequence s)
-      :local-date-time (java.time.LocalDateTime/parse ^CharSequence s)
-      :offset-date-time (java.time.OffsetDateTime/parse ^CharSequence s)
+      :uuid (if (re-matches uuid-pattern s) (parse-uuid s) s)
+      #?@(:clj [:local-date (java.time.LocalDate/parse ^CharSequence s)
+                :local-time (java.time.LocalTime/parse ^CharSequence s)
+                :local-date-time (java.time.LocalDateTime/parse ^CharSequence s)
+                :offset-date-time (java.time.OffsetDateTime/parse ^CharSequence s)])
       s)
-    (catch NumberFormatException _ s)
-    (catch java.time.format.DateTimeParseException _ s)))
+    (catch #?(:clj java.time.format.DateTimeParseException :cljs :default) _ s)))
 (m/=> coerce-string [:=> [:cat :keyword :string :map] :any])
 
 (defn- coerce-leaf [{:keys [target names members]} v env]
@@ -446,7 +544,8 @@
 (m/=> collapse-key-errors [:=> [:cat :map :any] :map])
 
 (def ^:private failure-messages
-  {:key-collision "multiple input keys resolve to the same key"
+  {:unknown-discriminator "unknown discriminator value"
+   :key-collision "multiple input keys resolve to the same key"
    :value-collision "multiple input items resolve to the same value"
    :too-many-items "should have fewer items"
    :max-depth-exceeded "exceeds the maximum nesting depth"
@@ -497,13 +596,15 @@
 
 (defn- accepts-container? [type value {:keys [lax?]}]
   (case type
-    :map (if lax? (instance? java.util.Map value) (map? value))
-    :vector (if lax?
-              (or (sequential? value) (instance? java.util.List value))
-              (sequential? value))
-    :set (if lax?
-           (or (instance? java.util.Set value) (sequential? value) (instance? java.util.List value))
-           (set? value))))
+    :map #?(:clj (if lax? (instance? java.util.Map value) (map? value))
+            :cljs (map? value))
+    :vector (or (sequential? value)
+                #?(:clj (and lax? (instance? java.util.List value)) :cljs false))
+    :set (or (set? value)
+             (and lax? (or (sequential? value)
+                           #?(:clj (or (instance? java.util.Set value)
+                                       (instance? java.util.List value))
+                              :cljs false))))))
 (m/=> accepts-container? [:=> [:cat :keyword :any :map] :boolean])
 
 (defn- compile-container [type {:keys [op props children]} env decode-items]
@@ -640,6 +741,24 @@
         (structural-failure value path :invalid-value env)))))
 (m/=> compile-map-node [:=> [:cat :map :map] ifn?])
 
+(defn- compile-dispatch-node [{:keys [key branches]} env]
+  (let [input-key ((or (:key-fn env) identity) key)
+        table (reduce-kv (fn [table tag branch]
+                           (let [decode (compile-node branch env)]
+                             (cond-> (assoc table tag decode)
+                               (:lax? env) (assoc (json-name tag) decode))))
+                         {} branches)]
+    (fn [value path]
+      (if-not (accepts-container? :map value env)
+        (structural-failure value path :invalid-value env)
+        (if-let [decode (get table (get value input-key))]
+          (decode value path)
+          (let [code (if (contains? value input-key) :unknown-discriminator :missing-key)]
+            (-> (structural-failure (get value input-key) (conj path key) code env)
+                (assoc :value value)
+                (prefix-errors key))))))))
+(m/=> compile-dispatch-node [:=> [:cat :map :map] ifn?])
+
 (defn- compile-union-node [{:keys [props children]} env]
   (let [branches (mapv #(compile-node % env) children)
         message-schema (when (and (:detailed? env) (or (:error/message props) (:error/fn props)))
@@ -716,6 +835,7 @@
                  :map (compile-map-node node env)
                  (:vector :set) (compile-sequence-node node env)
                  :map-of (compile-map-of-node node env)
+                 :dispatch (compile-dispatch-node node env)
                  :or (compile-union-node node env)
                  :validate (compile-validator-node node env)
                  :maybe (let [decode (compile-node (:child node) env)]
@@ -728,12 +848,12 @@
     (fn [value path]
       (try
         (decode value path)
-        (catch InterruptedException e
-          (.interrupt (Thread/currentThread))
-          (throw e))
-        (catch Exception e
-          (assoc (structural-failure value path :decoder-exception env) :cause e))
-        (catch AssertionError e
+        #?(:clj (catch InterruptedException e
+                  (.interrupt (Thread/currentThread))
+                  (throw e)))
+        #?(:clj (catch AssertionError e
+                  (assoc (structural-failure value path :decoder-exception env) :cause e)))
+        (catch #?(:clj Exception :cljs :default) e
           (assoc (structural-failure value path :decoder-exception env) :cause e))))))
 (m/=> compile-node [:=> [:cat :map :map] ifn?])
 

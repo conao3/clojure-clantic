@@ -4,8 +4,8 @@ clantic is a Pydantic-inspired Clojure library for data validation, coercion, ex
 
 ## Layout
 
-- `src/conao3/clantic.clj`: `parse-schema` turns a Clantic schema into one node tree. `emit-malli` (behind `->malli` and `output-schema`) and `compile-node` (behind `validate`, `compile-validator`, `compile-decoder`, and `decode-result`) both read that tree, so add schema syntax in the parser only.
-- `src/conao3/clantic/typing.clj`: function-based typing DSL (`ct/str`, `ct/int`, `ct/optional`, etc.).
+- `src/conao3/clantic.cljc`: `parse-schema` turns a Clantic schema into one node tree. `emit-malli` (behind `->malli` and `output-schema`) and `compile-node` (behind `validate`, `compile-validator`, `compile-decoder`, and `decode-result`) both read that tree, so add schema syntax in the parser only.
+- `src/conao3/clantic/typing.cljc`: function-based typing DSL (`ct/str`, `ct/int`, `ct/optional`, etc.).
 - `test/conao3/`: `clojure.test` unit, property-based (`test.check`), and hygiene/doctest suites run via `cognitect.test-runner`.
 - `dev/user.clj`: starts `malli.dev/start!` when loading the `:dev` alias.
 - `build.clj`: `tools.build` + `deps-deploy` tasks (`jar`, `deploy`, `bump`).

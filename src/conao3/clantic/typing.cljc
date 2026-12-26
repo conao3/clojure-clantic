@@ -1,9 +1,9 @@
 (ns conao3.clantic.typing
-  (:refer-clojure :exclude [str int double keyword symbol seq])
+  (:refer-clojure :exclude [str int double keyword symbol seq uuid])
   (:require
    [malli.core :as m]))
 
-(set! *warn-on-reflection* true)
+#?(:clj (set! *warn-on-reflection* true))
 
 (defn str
   "Return a string schema, or a constrained [:string opts] schema when given a Malli property map."
@@ -130,6 +130,12 @@
   (into [:or schema-fn] more))
 (m/=> union [:=> [:cat :any [:* :any]] [:vector :any]])
 
+(defn dispatch
+  "Select a map schema by tag. Each branch receives a required discriminator field."
+  [key branches]
+  [:dispatch key branches])
+(m/=> dispatch [:=> [:cat :keyword :map] [:vector :any]])
+
 (defn enum
   "Build an enum schema [:enum value ...] from one or more allowed values.
   Passing a single sequential collection expands its elements during schema conversion.
@@ -159,7 +165,7 @@
   "Build a regular-expression string schema [:re pattern] from a string or Pattern."
   [pattern]
   [:re pattern])
-(m/=> re [:=> [:cat [:or :string [:fn #(instance? java.util.regex.Pattern %)]]]
+(m/=> re [:=> [:cat [:or :string [:fn #(instance? #?(:clj java.util.regex.Pattern :cljs js/RegExp) %)]]]
           [:tuple [:= :re] :any]])
 
 (defn validate
