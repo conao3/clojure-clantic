@@ -1,0 +1,102 @@
+{
+  "stage": 2,
+  "pinned_commit": "d08b188da7a0302bf5287e8a31af10ef08d8b735",
+  "summary": {
+    "survived": 5,
+    "disproved": 0,
+    "vetoed": 0
+  },
+  "workflow_actions_lock_needed": false,
+  "findings": [
+    {
+      "id": "S1",
+      "title": "Failed set members cause false collisions",
+      "location": "src/conao3/clantic.cljc:649-654",
+      "verdict": "survived",
+      "evidence": "With [:set {:x [:nullable :int]}] and :set-collision :error, [{} {:x nil}] gives :missing-key at [0 :x] and :value-collision at [1]. Reversing the input leaves just the missing key. Two valid {:x nil} items correctly collide. The reducer checks only the current child's success and stores failed partial values in the membership set. The false collision masks the missing key in validate. Track successful members separately while retaining failed values for humanization."
+    },
+    {
+      "id": "S2",
+      "title": "Accepted collection limit overflows",
+      "location": "src/conao3/clantic.cljc:621",
+      "verdict": "survived",
+      "evidence": "The option predicate at line 863 accepts Long/MAX_VALUE. For [:int], both [] and [1] yield :decoder-exception at [] and validate wraps ArithmeticException (long overflow). Both succeed one below the limit. Checked inc runs before bounded-count in the shared vector, set and typed-map path. Preserve the accepted range and the infinite sequence guard tested at clantic_test.clj:1409."
+    },
+    {
+      "id": "T1",
+      "title": "Mixed error assertion passes on success",
+      "location": "test/conao3/clantic_test.clj:1431-1432",
+      "verdict": "survived",
+      "evidence": "For [1 \"1\" \"x\"], validate throws with :errors {:ids [\"multiple input items resolve to the same value\"]}. A normal {:ids #{1}} return also satisfies some?. The adjacent exact checks cover decode-result and a different two-item input. Require the exception and check its payload. Preserve the compact check for both issues. This is a concrete false positive in the test."
+    },
+    {
+      "id": "CI1",
+      "title": "Duplicate JVM suite",
+      "location": ".github/workflows/ci.yml",
+      "verdict": "survived",
+      "evidence": "make -n check test-clojure-1.12 confirms two Cognitect runs with :dev. flake.nix:42-45 selects the same JDK 25 shell and deps.edn:4,16 selects 1.12.8 with or without the override. Keep all six matrix cells. In the check job alone use make format-check lint and retain the JAR and production smoke steps. This removes one suite invocation. The baseline median of 7.060 seconds is a local JDK 21 proxy. Parallel wall time savings are unknown."
+    },
+    {
+      "id": "10WH1",
+      "title": "Skip compact union failure value merging",
+      "location": "src/conao3/clantic.cljc:762-780",
+      "verdict": "survived",
+      "evidence": "An in-memory guard on the union update yielded a median 109.03x and minimum 81.39x for the malformed vector only. decode-result returns distinct issues on failure. Keep merge-errors, detailed merging for compile-validator and the typed-map merge at line 682. A nested union preserved missing keys at [:x :a] and [:x :b]. A third successful [:int] branch still returned [1]. Limit the change to this call site. Do not replace the shared helper."
+    }
+  ],
+  "checks": "All five JVM suites passed with dev instrumentation in a temporary copy (62 tests, 953 assertions). Both namespaces matched all 32 snapshot symbols and arglists, including ->CompiledDecoder. Preserve the opaque decoder, typing helpers, public signatures and documented results. No sleep calls were found in src or test. No proposal changes victim timing. Cache and release changes lack measured benefits and receive no credit.",
+  "benchmark": {
+    "method": "OpenJDK 21, Clojure 1.12.8, Malli 0.20.4, fixed 256 MiB heap without dev instrumentation. Compile A before reloading compile-union-node in memory and B after changing its failure threading form from -> to cond-> with (:detailed? env) guarding only the update. Use the 10wh.md input and exact assertion for 500 calls per batch. After six warmup pairs, alternate AB and BA starting with AB. JSON records nanoseconds in A,B order. The median uses paired A/B ratios.",
+    "pairs_ns": [
+      [
+        56070231,
+        517110
+      ],
+      [
+        55433073,
+        513184
+      ],
+      [
+        54877204,
+        471512
+      ],
+      [
+        47546259,
+        566253
+      ],
+      [
+        52484532,
+        516249
+      ],
+      [
+        51030957,
+        566864
+      ],
+      [
+        50120351,
+        457180
+      ],
+      [
+        49283935,
+        418333
+      ],
+      [
+        55641494,
+        404803
+      ],
+      [
+        51505484,
+        458833
+      ],
+      [
+        51272798,
+        407176
+      ],
+      [
+        46078402,
+        566133
+      ]
+    ],
+    "median_speedup": 109.03
+  }
+}
