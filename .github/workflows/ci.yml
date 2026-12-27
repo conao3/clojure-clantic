@@ -21,6 +21,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@v32.1.1
+      - uses: nix-community/cache-nix-action@v7.0.2
+        with:
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-
       - run: nix develop --command make format-check lint
       - run: nix develop --command make jar
       - name: Verify packaged JAR contents and production classpath load
@@ -53,4 +57,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@v32.1.1
+      - uses: nix-community/cache-nix-action@v7.0.2
+        with:
+          primary-key: nix-compatibility-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-
       - run: nix develop .#jdk${{ matrix.jdk }} --command make test-clojure-${{ matrix.clojure }}
