@@ -84,7 +84,7 @@
               (recur (conj steps {:kind :setup :form form})))))))))
 
 (def ^:private documents
-  ["README.md" "docs/upgrading-to-0.4.md"])
+  ["README.md" "docs/reference.md" "docs/upgrading-to-0.4.md"])
 
 (t/deftest document-code-examples-test
   (doseq [document documents]

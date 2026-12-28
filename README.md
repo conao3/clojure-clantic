@@ -20,13 +20,12 @@ Validate, coerce, apply defaults, and strip unknown keys in one call:
 (require '[conao3.clantic :as clantic])
 
 (def User
-  [:map
-   [:name :string]
-   [:age :int]
-   [:role {:default "member"} :string]])
+  {:name :string
+   :age :int
+   :role [:default :string "member"]})
 
 (clantic/validate User {:name "Alice" :age "30" :extra "ignored"})
-;; => {:name "Alice", :age 30, :role "member"}
+;;=> {:name "Alice", :age 30, :role "member"}
 ```
 
 ## Before and after
