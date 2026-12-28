@@ -43,6 +43,7 @@
             jdk17 = mkDevShell pkgs.jdk17;
             jdk21 = mkDevShell pkgs.jdk21;
             jdk25 = mkDevShell pkgs.jdk25;
+            jdk27 = mkDevShell pkgs.jdk27;
           };
 
           treefmt = {
